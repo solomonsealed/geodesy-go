@@ -353,7 +353,8 @@ func ParseProjString(s string) (*CRS, error) {
 	params := map[string]float64{}
 	strs := map[string]string{}
 	var ellps, datum string
-	var a, b, rf, f, r float64
+	var a, b, rf, f, r, es, e float64
+	var hasES, hasE bool
 	ra := false
 	proj := ""
 	toMeter := 1.0
@@ -383,10 +384,22 @@ func ParseProjString(s string) (*CRS, error) {
 			rf, err = num()
 		case "f":
 			f, err = num()
+		case "es":
+			hasES = true
+			if es, err = num(); err == nil && !(es >= 0 && es < 1) {
+				err = fmt.Errorf("geodesy: PROJ string: invalid +es=%s", v)
+			}
+		case "e":
+			hasE = true
+			if e, err = num(); err == nil && !(e >= 0 && e < 1) {
+				err = fmt.Errorf("geodesy: PROJ string: invalid +e=%s", v)
+			}
 		case "R":
 			r, err = num()
 		case "R_A":
 			ra = true
+		case "R_V", "R_a", "R_g", "R_h", "R_lat_a", "R_lat_g":
+			return nil, fmt.Errorf("%w: +%s", ErrUnsupported, k)
 		case "units":
 			u, ok := linearUnits[v]
 			if !ok {
@@ -462,12 +475,21 @@ func ParseProjString(s string) (*CRS, error) {
 			if a == 0 {
 				a = def[0]
 			}
-			if rf == 0 && f == 0 && b == 0 {
+			if rf == 0 && f == 0 && b == 0 && !hasES && !hasE {
 				rf, b = def[1], def[2]
 			}
 		}
 		if a == 0 {
 			a = 6378137
+		}
+		// PROJ takes the shape from the first of rf, f, es, e and b given,
+		// and +es=0 or +e=0 is a sphere. An eccentricity becomes the
+		// flattening 1 - sqrt(1 - es), written without cancellation.
+		if hasE && !hasES {
+			es, hasES = e*e, true
+		}
+		if hasES && rf == 0 && f == 0 {
+			f, b = es/(1+math.Sqrt(1-es)), 0
 		}
 		ell, invF = ellipsoidFromDef(a, rf, f, b)
 	}
