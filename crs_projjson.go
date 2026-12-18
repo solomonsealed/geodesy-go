@@ -59,6 +59,9 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 				return nil, fmt.Errorf("%w: geographic CRS in units of %v radians", ErrUnsupported, u)
 			}
 		}
+		if err := projjsonGreenwich(m); err != nil {
+			return nil, err
+		}
 		ell, rf, err := projjsonEllipsoid(m)
 		if err != nil {
 			return nil, err
@@ -72,6 +75,9 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 		base, ok := m["base_crs"].(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("geodesy: PROJJSON ProjectedCRS without base_crs")
+		}
+		if err := projjsonGreenwich(base); err != nil {
+			return nil, err
 		}
 		ell, rf, err := projjsonEllipsoid(base)
 		if err != nil {
@@ -111,6 +117,9 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 		base, ok := m["base_crs"].(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("geodesy: PROJJSON DerivedGeographicCRS without base_crs")
+		}
+		if err := projjsonGreenwich(base); err != nil {
+			return nil, err
 		}
 		ell, rf, err := projjsonEllipsoid(base)
 		if err != nil {
@@ -191,6 +200,31 @@ func projjsonEllipsoid(crs map[string]any) (ellipsoidParams, float64, error) {
 		return ellipsoidParams{}, 0, fmt.Errorf("geodesy: PROJJSON datum without an ellipsoid")
 	}
 	return ellipsoidOf(e)
+}
+
+// projjsonGreenwich refuses a geographic or geodetic CRS whose datum's
+// prime meridian is not Greenwich (see wktGreenwich).
+func projjsonGreenwich(crs map[string]any) error {
+	for _, k := range []string{"datum", "datum_ensemble"} {
+		d, _ := crs[k].(map[string]any)
+		pm, ok := d["prime_meridian"].(map[string]any)
+		if !ok {
+			continue
+		}
+		lon := pm["longitude"]
+		if v, ok := lon.(map[string]any); ok {
+			lon = v["value"]
+		}
+		f, ok := toFloat(lon)
+		if !ok {
+			return fmt.Errorf("geodesy: invalid PROJJSON prime meridian %v", pm)
+		}
+		if f != 0 {
+			name, _ := pm["name"].(string)
+			return fmt.Errorf("%w: prime meridian %q", ErrUnsupported, name)
+		}
+	}
+	return nil
 }
 
 // ellipsoidOf reads a PROJJSON ellipsoid, with PROJ's precedence: a
