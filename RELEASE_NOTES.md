@@ -1,3 +1,17 @@
+# Unreleased
+
+## Fixes
+
+- PROJJSON with a bare `NaN`, `Infinity` or `-Infinity` parses
+  ([#19](https://github.com/solomonsealed/geodesy-go/issues/19)). A number
+  that is not finite, one of those or one beyond float64 such as `1e400`,
+  is refused with an error naming it where the CRS would take it (an
+  ellipsoid, prime meridian, unit, parameter or id), and ignored elsewhere.
+  A `1e400` semi-major axis or false easting used to give a CRS whose
+  eastings were all infinite, without an error. A compound CRS whose
+  horizontal component is invalid now returns that component's error, not
+  `ErrUnsupported`.
+
 # v0.1.0
 
 ## Highlights

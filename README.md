@@ -140,6 +140,10 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
 - **WKT and PROJJSON nested deeper than 64 levels are refused** with an
   error, so a hostile definition cannot overflow the stack. PROJ writes 9
   levels at most.
+- **PROJJSON takes Python's bare `NaN`, `Infinity` and `-Infinity`**, but
+  refuses a number that is not finite (those, or `1e400`) where it would
+  enter the CRS: an ellipsoid, prime meridian, unit, parameter or id. The
+  error names it. PROJ refuses any document with one.
 - **Errors** wrap `ErrUnsupported`, `ErrOutsideDomain` (a point a
   projection or grid does not cover), `ErrInvalidProjection`,
   `ErrGridNotFound` and `frame.ErrUnknownFrame`, for `errors.Is`.

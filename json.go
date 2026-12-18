@@ -197,6 +197,16 @@ const (
 	negInfToken = "\x00geodesy:-Infinity"
 )
 
+// The sentinels as JSON strings, their NUL written \u0000 (strconv.Quote
+// writes \x00, which JSON refuses: issue #19).
+var nanJSON, infJSON, negInfJSON = jsonString(nanToken), jsonString(infToken), jsonString(negInfToken)
+
+// jsonString returns s as a JSON string.
+func jsonString(s string) string {
+	b, _ := json.Marshal(s) // a string always marshals
+	return string(b)
+}
+
 func pythonNonFinite(doc []byte) (string, bool) {
 	var b strings.Builder
 	found, inString := false, false
@@ -221,15 +231,15 @@ func pythonNonFinite(doc []byte) (string, bool) {
 			inString = true
 			b.WriteByte(c)
 		case bytes.HasPrefix(rest, []byte("NaN")):
-			b.WriteString(strconv.Quote(nanToken))
+			b.WriteString(nanJSON)
 			i += len("NaN") - 1
 			found = true
 		case bytes.HasPrefix(rest, []byte("-Infinity")):
-			b.WriteString(strconv.Quote(negInfToken))
+			b.WriteString(negInfJSON)
 			i += len("-Infinity") - 1
 			found = true
 		case bytes.HasPrefix(rest, []byte("Infinity")):
-			b.WriteString(strconv.Quote(infToken))
+			b.WriteString(infJSON)
 			i += len("Infinity") - 1
 			found = true
 		default:
