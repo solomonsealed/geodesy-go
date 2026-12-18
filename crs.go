@@ -568,9 +568,17 @@ func parseProjNumber(v string) (float64, error) {
 	return sign * total, nil
 }
 
+// maxNesting is the deepest a WKT or PROJJSON definition may nest: brackets
+// in WKT, objects and arrays in PROJJSON. PROJ 9.7.1's projinfo nests 9
+// levels at most, in the PROJJSON of a bound compound CRS or of a
+// coordinate operation. The parsers recurse once a level, and Go cannot
+// recover from a stack overflow, so a deeper definition is refused.
+const maxNesting = 64
+
 // ParseCRS parses a CRS definition: an authority code ("EPSG:4326",
 // "OGC:CRS84"), WKT (WKT1, as GDAL or ESRI write it, or WKT2), PROJJSON,
-// or a PROJ string.
+// or a PROJ string. It refuses WKT or PROJJSON nested deeper than 64
+// levels.
 func ParseCRS(def string) (*CRS, error) {
 	s := strings.TrimSpace(def)
 	switch {

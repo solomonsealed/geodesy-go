@@ -8,7 +8,8 @@ import (
 
 // PROJJSON (https://proj.org/specifications/projjson.html).
 
-// ParsePROJJSON parses a PROJJSON CRS definition.
+// ParsePROJJSON parses a PROJJSON CRS definition. It refuses one whose
+// objects and arrays nest deeper than 64 levels; PROJ writes 9 at most.
 func ParsePROJJSON(doc []byte) (*CRS, error) {
 	var v any
 	if err := decodeJSON(doc, &v); err != nil {
@@ -21,7 +22,8 @@ func ParsePROJJSON(doc []byte) (*CRS, error) {
 	return CRSFromPROJJSON(m)
 }
 
-// CRSFromPROJJSON reads a decoded PROJJSON CRS definition.
+// CRSFromPROJJSON reads a decoded PROJJSON CRS definition. It refuses one
+// whose objects, arrays and pointers nest deeper than 64 levels.
 func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 	m, err := normalizeObject(m)
 	if err != nil {

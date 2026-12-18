@@ -137,6 +137,9 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   read, and the name of its vertical datum and the unit of its heights), and
   CRSs whose prime meridian is not Greenwich (`+pm`, `PRIMEM`,
   `prime_meridian`).
+- **WKT and PROJJSON nested deeper than 64 levels are refused** with an
+  error, so a hostile definition cannot overflow the stack. PROJ writes 9
+  levels at most.
 - **Errors** wrap `ErrUnsupported`, `ErrOutsideDomain` (a point a
   projection or grid does not cover), `ErrInvalidProjection`,
   `ErrGridNotFound` and `frame.ErrUnknownFrame`, for `errors.Is`.

@@ -81,8 +81,9 @@ func (n *wktNode) num(i int) (float64, bool) {
 }
 
 type wktParser struct {
-	s   string
-	pos int
+	s     string
+	pos   int
+	depth int // how many nodes the parser is inside
 }
 
 func (p *wktParser) skip() {
@@ -153,6 +154,11 @@ func (p *wktParser) value() (wktValue, error) {
 		if p.s[p.pos] == '(' {
 			close = ')'
 		}
+		if p.depth == maxNesting {
+			return wktValue{}, p.errorf("%s nested deeper than %d levels", word, maxNesting)
+		}
+		p.depth++
+		defer func() { p.depth-- }()
 		p.pos++
 		n := &wktNode{key: word}
 		p.skip()
@@ -184,7 +190,8 @@ func (p *wktParser) value() (wktValue, error) {
 	return wktValue{word: word}, nil
 }
 
-// ParseWKT parses a WKT CRS definition.
+// ParseWKT parses a WKT CRS definition. It refuses one whose brackets nest
+// deeper than 64 levels; PROJ writes 8 at most.
 func ParseWKT(s string) (*CRS, error) {
 	p := &wktParser{s: s}
 	v, err := p.value()

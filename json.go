@@ -15,17 +15,33 @@ import (
 // Values built in Go (a []string, an int, a float32) are normalized to that
 // form first.
 
-// normalize returns v as a JSON value of the canonical form.
-func normalize(v any) (any, error) {
+// normalize returns v as a JSON value of the canonical form. It refuses a
+// value whose objects, arrays and pointers nest deeper than maxNesting
+// levels: PROJJSON's reader recurses once a level, and Go values can be
+// cyclic.
+func normalize(v any) (any, error) { return normalizeAt(v, 0) }
+
+// normalizeAt normalizes v, which is inside depth objects, arrays or
+// pointers.
+func normalizeAt(v any, depth int) (any, error) {
 	switch x := v.(type) {
 	case nil, string, bool, int64, uint64, float64:
 		return v, nil
 	case json.Number:
 		return exactNumber(x), nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map, reflect.Slice, reflect.Array, reflect.Pointer, reflect.Interface, reflect.Struct:
+		if depth == maxNesting {
+			return nil, fmt.Errorf("geodesy: invalid PROJJSON: nested deeper than %d levels", maxNesting)
+		}
+	}
+	switch x := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, e := range x {
-			n, err := normalize(e)
+			n, err := normalizeAt(e, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -35,7 +51,7 @@ func normalize(v any) (any, error) {
 	case []any:
 		out := make([]any, len(x))
 		for i, e := range x {
-			n, err := normalize(e)
+			n, err := normalizeAt(e, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -43,7 +59,6 @@ func normalize(v any) (any, error) {
 		}
 		return out, nil
 	}
-	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return rv.Int(), nil
@@ -65,7 +80,7 @@ func normalize(v any) (any, error) {
 		}
 		out := make([]any, rv.Len())
 		for i := range out {
-			n, err := normalize(rv.Index(i).Interface())
+			n, err := normalizeAt(rv.Index(i).Interface(), depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -79,7 +94,7 @@ func normalize(v any) (any, error) {
 		out := make(map[string]any, rv.Len())
 		it := rv.MapRange()
 		for it.Next() {
-			n, err := normalize(it.Value().Interface())
+			n, err := normalizeAt(it.Value().Interface(), depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -90,7 +105,7 @@ func normalize(v any) (any, error) {
 		if rv.IsNil() {
 			return nil, nil
 		}
-		return normalize(rv.Elem().Interface())
+		return normalizeAt(rv.Elem().Interface(), depth+1)
 	}
 	// Anything else (structs, mostly) goes through encoding/json.
 	b, err := json.Marshal(v)
@@ -103,7 +118,7 @@ func normalize(v any) (any, error) {
 	if err := dec.Decode(&out); err != nil {
 		return nil, err
 	}
-	return normalize(out)
+	return normalizeAt(out, depth)
 }
 
 // normalizeObject normalizes a JSON object.
@@ -151,8 +166,9 @@ func toFloat(v any) (float64, bool) {
 	return 0, false
 }
 
-// decodeJSON decodes a JSON document keeping integers exact, and accepts
-// Python's bare NaN and Infinity tokens as Python's json writes them.
+// decodeJSON decodes a JSON document with its numbers as json.Number, for
+// normalize, and accepts Python's bare NaN and Infinity tokens as Python's
+// json writes them.
 func decodeJSON(doc []byte, v *any) error {
 	dec := json.NewDecoder(strings.NewReader(string(doc)))
 	dec.UseNumber()
@@ -168,11 +184,6 @@ func decodeJSON(doc []byte, v *any) error {
 		}
 		*v = restoreNonFinite(*v)
 	}
-	n, err := normalize(*v)
-	if err != nil {
-		return err
-	}
-	*v = n
 	return nil
 }
 
