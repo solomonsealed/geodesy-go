@@ -21,6 +21,17 @@ const (
 	g2296EGM2008 = `COMPOUNDCRS["WGS 84 (G2296) + EGM2008 height",GEOGCRS["WGS 84 (G2296)",DYNAMIC[FRAMEEPOCH[2024]],DATUM["World Geodetic System 1984 (G2296)",ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],AXIS["geodetic latitude (Lat)",north,ORDER[1],ANGLEUNIT["degree",0.0174532925199433]],AXIS["geodetic longitude (Lon)",east,ORDER[2],ANGLEUNIT["degree",0.0174532925199433]],USAGE[SCOPE["Geodesy. Navigation and positioning using GPS satellite system."],AREA["World."],BBOX[-90,-180,90,180]],ID["EPSG",10606]],VERTCRS["EGM2008 height",VDATUM["EGM2008 geoid"],CS[vertical,1],AXIS["gravity-related height (H)",up,LENGTHUNIT["metre",1]],USAGE[SCOPE["Geodesy."],AREA["World."],BBOX[-90,-180,90,180]],ID["EPSG",3855]]]`
 )
 
+// survey6339ESRI is the survey's CRS as ESRI writes it: its horizontal CRS,
+// a comma and its VERTCS.
+//
+//	projinfo -o WKT1_ESRI --single-line -q EPSG:6339+5703
+//
+// PROJ 9.7.1 moves surveyCases from it to the same answers, to the last of
+// 12 decimals:
+//
+//	echo "$e $n $h $epoch" | PROJ_NETWORK=ON cs2cs -d 12 "$(projinfo -o WKT1_ESRI --single-line -q EPSG:6339+5703)" EPSG:10606+3855
+const survey6339ESRI = `PROJCS["NAD_1983_2011_UTM_Zone_10N",GEOGCS["GCS_NAD_1983_2011",DATUM["D_NAD_1983_2011",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",500000.0],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",-123.0],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",0.0],UNIT["Meter",1.0]],VERTCS["NAVD_1988",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["Meter",1.0]]`
+
 // surveyCases are points PROJ 9.7.1 (December 1st, 2025) moves, with the
 // grids of the PROJ CDN, through the operation it chooses:
 //
@@ -63,15 +74,16 @@ func distance(lon1, lat1, h1, lon2, lat2, h2 float64) float64 {
 	return math.Sqrt(dx*dx + (lat1-lat2)*m*(lat1-lat2)*m + (h1-h2)*(h1-h2))
 }
 
-// surveyTransformer reads both CRSs from PROJ's WKT and returns the
-// transformer between them at an epoch.
-func surveyTransformer(t *testing.T, epoch float64, grids geodesy.GridSource) (*Transformer, error) {
+// surveyTransformer reads both CRSs from PROJ's WKT, the source's from
+// wkt (survey6339 or survey6339ESRI), and returns the transformer between
+// them at an epoch.
+func surveyTransformer(t *testing.T, wkt string, epoch float64, grids geodesy.GridSource) (*Transformer, error) {
 	t.Helper()
-	src, err := Inspect(survey6339, nil)
+	src, err := Inspect(wkt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if src.Datum != NAD83_2011 || src.Vertical != NAVD88 || src.ZToMetre != 1 || src.CRS.Datum != nad83 {
+	if src.Datum != NAD83_2011 || src.Vertical != NAVD88 || src.ZToMetre != 1 || src.CRS.Datum != nad83 || len(src.Assumed) != 0 {
 		t.Fatalf("source %+v", src)
 	}
 	dst, err := Inspect(g2296EGM2008, nil)
@@ -88,25 +100,30 @@ func surveyTransformer(t *testing.T, epoch float64, grids geodesy.GridSource) (*
 // The survey's points land where PROJ puts them, to 1 µm, as geodesy's datum
 // shifts do (TestTransformerMatchesPROJ in the root package): heights through
 // both geoids, positions through the time-dependent Helmert at each epoch.
+// They do from GDAL's WKT of the survey's CRS and from ESRI's.
 func TestSurveyMatchesPROJ(t *testing.T) {
 	grids := seattleGrids(t)
-	worst := 0.0
-	for _, c := range surveyCases {
-		tr, err := surveyTransformer(t, c.epoch, grids)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lon, lat, h, err := tr.Point(c.e, c.n, c.h)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := distance(lon, lat, h, c.lon, c.lat, c.egm2008)
-		if d > 1e-6 {
-			t.Errorf("(%v, %v, %v) at %v: (%.12f, %.12f, %.9f), %.2g m from PROJ", c.e, c.n, c.h, c.epoch, lat, lon, h, d)
-		}
-		worst = max(worst, d)
+	for _, src := range []struct{ name, wkt string }{{"GDAL", survey6339}, {"ESRI", survey6339ESRI}} {
+		t.Run(src.name, func(t *testing.T) {
+			worst := 0.0
+			for _, c := range surveyCases {
+				tr, err := surveyTransformer(t, src.wkt, c.epoch, grids)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lon, lat, h, err := tr.Point(c.e, c.n, c.h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d := distance(lon, lat, h, c.lon, c.lat, c.egm2008)
+				if d > 1e-6 {
+					t.Errorf("(%v, %v, %v) at %v: (%.12f, %.12f, %.9f), %.2g m from PROJ", c.e, c.n, c.h, c.epoch, lat, lon, h, d)
+				}
+				worst = max(worst, d)
+			}
+			t.Logf("%d points, at most %.2g m from PROJ", len(surveyCases), worst)
+		})
 	}
-	t.Logf("%d points, at most %.2g m from PROJ", len(surveyCases), worst)
 }
 
 // A geoid grid that is missing refuses the transformation with
@@ -127,14 +144,14 @@ func TestSurveyMissingGeoid(t *testing.T) {
 				grids[name] = g
 			}
 		}
-		tr, err := surveyTransformer(t, 2020, grids)
+		tr, err := surveyTransformer(t, survey6339, 2020, grids)
 		if !errors.Is(err, geodesy.ErrGridNotFound) || tr != nil {
 			t.Errorf("without %s: %v, %v, want ErrGridNotFound", missing, tr, err)
 		}
 	}
 	// A point beyond the grids' windows, or in a grid cell without data,
 	// fails too: never a height without its geoid.
-	tr, err := surveyTransformer(t, 2020, all)
+	tr, err := surveyTransformer(t, survey6339, 2020, all)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +168,7 @@ func TestSurveyMissingGeoid(t *testing.T) {
 		t.Fatal(err)
 	}
 	holes[GridGEOID18] = g
-	tr, err = surveyTransformer(t, 2020, holes)
+	tr, err = surveyTransformer(t, survey6339, 2020, holes)
 	if err != nil {
 		t.Fatal(err)
 	}

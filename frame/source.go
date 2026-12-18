@@ -73,50 +73,44 @@ type Overrides struct {
 	ZToMetre float64
 }
 
-// Inspect reads a source's frame from the WKT of its CRS, compound or not.
-// Overrides win over the WKT. A WKT without a vertical CRS needs Vertical
-// overridden: heights in an unnamed datum are refused, not guessed.
+// Inspect reads a source's frame from the WKT of its CRS, compound or not,
+// as geodesy.ParseWKT reads it: the CRS's Datum, VerticalDatum and
+// VerticalUnits. Overrides win over the WKT. A WKT without a vertical CRS
+// needs Vertical overridden: heights in an unnamed datum are refused, not
+// guessed.
 func Inspect(wkt string, o *Overrides) (*Source, error) {
 	if o == nil {
 		o = &Overrides{}
-	}
-	root, err := parseWKT(wkt)
-	if err != nil {
-		return nil, err
 	}
 	crs, err := geodesy.ParseWKT(wkt)
 	if err != nil {
 		return nil, fmt.Errorf("frame: horizontal CRS: %w", err)
 	}
-	s := &Source{CRS: crs, Name: root.name()}
+	s := &Source{CRS: crs, Name: crs.Name}
 
-	horiz := root.find("PROJCS", "PROJCRS", "PROJECTEDCRS", "GEOGCS", "GEOGCRS", "GEOGRAPHICCRS", "GEODCRS", "GEODETICCRS")
-	datum := root.find("DATUM", "GEODETICDATUM", "TRF")
 	switch {
 	case o.Datum != "":
 		s.Datum = o.Datum
-	case datum != nil:
-		d, ok := datumOf(datum.name(), datum.code())
+	case crs.Datum != "":
+		d, ok := datumOf(crs.Datum)
 		if !ok {
-			return nil, fmt.Errorf("%w: horizontal datum %q", ErrUnknownFrame, datum.name())
+			return nil, fmt.Errorf("%w: horizontal datum %q", ErrUnknownFrame, crs.Datum)
 		}
 		s.Datum = d
-		if d == NAD83_2011 && datum.code() != 1116 && !strings.Contains(datum.name(), "2011") {
-			s.Assumed = append(s.Assumed, fmt.Sprintf("datum %q taken as NAD83(2011)", datum.name()))
+		if d == NAD83_2011 && !strings.Contains(crs.Datum, "2011") {
+			s.Assumed = append(s.Assumed, fmt.Sprintf("datum %q taken as NAD83(2011)", crs.Datum))
 		}
 	default:
 		return nil, fmt.Errorf("%w: no horizontal datum", ErrUnknownFrame)
 	}
 
-	vert := root.find("VERT_CS", "VERTCRS", "VERTICALCRS")
 	switch {
 	case o.Vertical != "":
 		s.Vertical = o.Vertical
-	case vert != nil:
-		vd := vert.child("VERT_DATUM", "VDATUM", "VERTICALDATUM")
-		v, ok := verticalOf(vert.name(), vd.name(), vert.code(), vd.code())
+	case crs.VerticalDatum != "":
+		v, ok := verticalOf(crs.VerticalDatum)
 		if !ok {
-			return nil, fmt.Errorf("%w: vertical datum %q", ErrUnknownFrame, vd.name())
+			return nil, fmt.Errorf("%w: vertical datum %q", ErrUnknownFrame, crs.VerticalDatum)
 		}
 		s.Vertical = v
 	default:
@@ -126,12 +120,12 @@ func Inspect(wkt string, o *Overrides) (*Source, error) {
 	switch {
 	case o.ZToMetre != 0:
 		s.ZToMetre = o.ZToMetre
-	case vert != nil && vert.unitFactor() != 0:
-		s.ZToMetre = vert.unitFactor()
-	case horiz != nil && horiz.unitFactor() != 0 && !crs.IsGeographic():
+	case crs.VerticalUnits() != 0:
+		s.ZToMetre = crs.VerticalUnits()
+	case !crs.IsGeographic() && !crs.IsRotated():
 		// LAS writers that leave out the vertical CRS usually keep Z in the
 		// horizontal unit.
-		s.ZToMetre = horiz.unitFactor()
+		s.ZToMetre = crs.Units()
 		s.Assumed = append(s.Assumed, "vertical unit taken from the horizontal CRS")
 	default:
 		s.ZToMetre = 1
@@ -140,18 +134,12 @@ func Inspect(wkt string, o *Overrides) (*Source, error) {
 	return s, nil
 }
 
-func datumOf(name string, code int) (Datum, bool) {
-	switch code {
-	case 1116, 6269, 6152, 6759, 1133: // NAD83(2011), NAD83, (HARN), (NSRS2007), (CORS96)
-		return NAD83_2011, true
-	case 6140, 1197, 1198, 1199, 1200, 1201: // NAD83(CSRS) and its versions
-		return NAD83_CSRS, true
-	case 6326, 1309: // WGS 84, WGS 84 (G2296) ensemble member
-		return WGS84, true
-	}
+// datumOf places a datum by the name geodesy gives it: PROJ's name for the
+// datums it knows, whatever the WKT's spelling.
+func datumOf(name string) (Datum, bool) {
 	n := strings.ToUpper(strings.NewReplacer("_", " ", "-", " ").Replace(name))
 	switch {
-	case strings.Contains(n, "CSRS"):
+	case strings.Contains(n, "CSRS") || strings.Contains(n, "CANADIAN SPATIAL REFERENCE SYSTEM"):
 		return NAD83_CSRS, true
 	case strings.Contains(n, "NAD83") || strings.Contains(n, "NORTH AMERICAN DATUM 1983") || strings.Contains(n, "NORTH AMERICAN 1983"):
 		return NAD83_2011, true
@@ -163,16 +151,9 @@ func datumOf(name string, code int) (Datum, bool) {
 	return "", false
 }
 
-func verticalOf(crsName, datumName string, crsCode, datumCode int) (Vertical, bool) {
-	switch {
-	case datumCode == 5103 || crsCode == 5703 || crsCode == 6360 || crsCode == 8228:
-		return NAVD88, true
-	case datumCode == 1027 || crsCode == 3855:
-		return EGM2008, true
-	case datumCode == 5171 || crsCode == 5773:
-		return EGM96, true
-	}
-	n := strings.ToUpper(crsName + " " + datumName)
+// verticalOf places a vertical datum by the name geodesy gives it.
+func verticalOf(name string) (Vertical, bool) {
+	n := strings.ToUpper(strings.NewReplacer("_", " ", "-", " ").Replace(name))
 	switch {
 	case strings.Contains(n, "NAVD88") || strings.Contains(n, "NORTH AMERICAN VERTICAL DATUM 1988"):
 		return NAVD88, true

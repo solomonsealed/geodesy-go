@@ -41,8 +41,8 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 			if cm, ok := c.(map[string]any); ok {
 				if crs, err := CRSFromPROJJSON(cm); err == nil {
 					for _, v := range comps {
-						if vm, ok := v.(map[string]any); ok && crs.VerticalDatum == "" {
-							crs.VerticalDatum = projjsonVerticalDatum(vm)
+						if vm, ok := v.(map[string]any); ok && crs.VerticalDatum == "" && crs.vunit == 0 {
+							crs.VerticalDatum, crs.vunit = projjsonVertical(vm)
 						}
 					}
 					return crs, nil
@@ -172,18 +172,21 @@ func projjsonDatum(m map[string]any) string {
 	return ""
 }
 
-// projjsonVerticalDatum returns the datum name of a vertical CRS, "" for
-// other CRSs.
-func projjsonVerticalDatum(m map[string]any) string {
+// projjsonVertical returns the datum name and the unit (metres) of a
+// vertical CRS: "" and 0 for other CRSs.
+func projjsonVertical(m map[string]any) (datum string, unit float64) {
 	switch m["type"] {
 	case "BoundCRS":
 		if src, ok := m["source_crs"].(map[string]any); ok {
-			return projjsonVerticalDatum(src)
+			return projjsonVertical(src)
 		}
 	case "VerticalCRS":
-		return projjsonDatum(m)
+		if cs, ok := m["coordinate_system"].(map[string]any); ok {
+			unit = csUnit(cs, "linear")
+		}
+		return projjsonDatum(m), unit
 	}
-	return ""
+	return "", 0
 }
 
 // projjsonEllipsoid reads the ellipsoid of a geographic or geodetic CRS.

@@ -217,7 +217,7 @@ func ParseWKT(s string) (*CRS, error) {
 		return nil, err
 	}
 	if vert != nil {
-		c.VerticalDatum = wktVerticalDatum(vert)
+		c.VerticalDatum, c.vunit = wktVertical(vert)
 	}
 	return c, nil
 }
@@ -236,8 +236,8 @@ func crsFromWKT(n *wktNode) (*CRS, error) {
 			if c.node != nil {
 				if crs, err := crsFromWKT(c.node); err == nil {
 					for _, v := range n.children {
-						if v.node != nil && crs.VerticalDatum == "" {
-							crs.VerticalDatum = wktVerticalDatum(v.node)
+						if v.node != nil && crs.VerticalDatum == "" && crs.vunit == 0 {
+							crs.VerticalDatum, crs.vunit = wktVertical(v.node)
 						}
 					}
 					return crs, nil
@@ -357,16 +357,24 @@ func esriStyle(n *wktNode) bool {
 	return false
 }
 
-// wktVerticalDatum returns the datum name of a vertical CRS node, "" for
-// other nodes.
-func wktVerticalDatum(n *wktNode) string {
+// wktVertical returns the datum name and the unit (metres) of a vertical
+// CRS node: "" and 0 for other nodes, and for what it does not give. WKT1
+// puts the unit on the CRS, WKT2 on its axis or after it.
+func wktVertical(n *wktNode) (datum string, unit float64) {
 	switch strings.ToUpper(n.key) {
 	case "VERT_CS", "VERTCS", "VERTCRS", "VERTICALCRS":
 		if d := n.find("VERT_DATUM", "VDATUM", "VERTICALDATUM", "VRF", "ENSEMBLE"); d != nil {
-			return datumName(d.str(0), esriStyle(n))
+			datum = datumName(d.str(0), esriStyle(n))
+		}
+		if unit = wktUnit(n, "LENGTHUNIT", "UNIT"); unit == 0 {
+			for _, ax := range n.nodes("AXIS") {
+				if unit = wktUnit(ax, "LENGTHUNIT", "UNIT"); unit != 0 {
+					break
+				}
+			}
 		}
 	}
-	return ""
+	return datum, unit
 }
 
 func geogcsWKT1(n *wktNode) (*CRS, error) {
