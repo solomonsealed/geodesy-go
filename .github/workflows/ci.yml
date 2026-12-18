@@ -1,0 +1,55 @@
+name: ci
+
+# A pull request's commits run once, as the pull request. A push to any
+# branch ran them twice, doubling the demand for macOS runners, which are
+# scarce: a job that waits too long for one is cancelled without running a
+# step ("not acquired by Runner of type hosted").
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  # Nightly, on main: everything, with the tests on macOS too.
+  schedule:
+    - cron: "43 3 * * *"
+  # By hand, from the Actions tab or `gh workflow run ci`, on any branch.
+  workflow_dispatch:
+
+# A newer push to a pull request cancels the run it supersedes; every
+# commit to main is tested.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The token only reads: no step writes to GitHub, and a pull request's
+# checks need no credentials.
+#
+# Each action is pinned to a release's commit, with the release in a
+# comment, and Dependabot proposes new pins weekly. To review one, check
+# that the release's tag upstream resolves to the new commit, then read the
+# release notes and the compare view between the old and new commits:
+#   gh api repos/actions/setup-go/commits/v7.1.0 --jq .sha
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      matrix:
+        # macOS runners can queue until GitHub cancels the job, and this
+        # job's macOS leg repeats the Linux checks, so it runs nightly and
+        # by hand, and Ubuntu always.
+        os: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The offline checks contributors run, in the root module and in
+      # projgrid: gofmt, tidy, vet, the js and wasip1 builds, and the race
+      # tests with the replay of the recorded pyproj answers (consistency/).
+      - run: ./scripts/check
+      - run: GOWORK=off go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: GOWORK=off go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+        working-directory: projgrid

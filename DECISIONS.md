@@ -1,0 +1,154 @@
+# Decisions
+
+Decisions made while extracting geodesy-go from geozarr-go (at
+`771f2739a883e3021adf4bed58f81a1f10e20b99`) and geographyart-go's `frame`
+package (at `ea22808dfccffe2c6cc1ed1c8f84535aa52f1ba7`), with the evidence for
+the ones the sources left open.
+
+| Date | Decision | Why |
+| --- | --- | --- |
+| 2026-12-17 | Module `geodesy-go`, root package `geodesy`, standard library only | The CRS, datum and grid code needs nothing else, and consumers that build for wasm pay for every dependency |
+| 2026-12-17 | Keep geozarr-go's exported names (`CRS`, `CRSFromCode`, `ParseCRS`, `NewTransformer`, `Helmert`, `VerticalGrid`, `VerticalShift`, `ReadGTX`, the errors) and frame's (`Inspect`, `Source`, `Overrides`, `Transformer`, `Reach`, `DatumShift`, `SourceBox`) | Each consumer migrates with aliases |
+| 2026-12-17 | frame is a package, `frame`, beside the root | Its `Transformer`, `Datum` and `Source` mean other things than the root's |
+| 2026-12-17 | Grids come through a `GridSource` interface; PROJ's GeoTIFFs through `projgrid`, a module of its own | Reading GeoTIFFs takes geotiff-go, zarr-go, klauspost/compress and xz, which the root does not otherwise need. copc-go's `gridcog` is the precedent |
+| 2026-12-17 | Geocentric to geodetic is PROJ's `cart` (geozarr-go), not frame's one-step Bowring | See "Geocentric conversion" |
+| 2026-12-17 | One Helmert, geozarr-go's | It takes any of EPSG's 15-parameter transformations and both conventions; frame's held one. They agree bit for bit: see "Helmert" |
+| 2026-12-17 | Vertical grids interpolate as geozarr-go's `VerticalGrid` does, not as frame's `geoid.at` | frame refused points next to nodes without data, where PROJ interpolates: see "Geoid interpolation" |
+| 2026-12-17 | Grid windows are geozarr-go's (`VerticalGridOptions.Window`), not frame's | They handle global grids across their seam and both longitude conventions, with tests; frame guessed the convention |
+| 2026-12-17 | A missing grid is `ErrGridNotFound`, and a point a grid can't give a height for is `ErrOutsideDomain` | PROJ falls back to leaving heights unshifted: see "Missing grids" |
+| 2026-12-17 | A `frame.Target` is a CRS whose `Datum` names a realization of WGS 84 or an ITRF, a vertical datum and an epoch | The world grid's zone, box and EGM2008 stay in geographyart-go. Those are the frames frame's WGS84 sources can be taken to be in without a shift |
+| 2026-12-17 | CF grid mappings, the Zarr proj and spatial conventions, rioxarray's grid mapping attributes, `TransformBounds` and the affine transform stay in geozarr-go | They are GeoZarr encodings. The CRS loses its `cf` field; `Builtin` exports what `fromCode` held |
+| 2026-12-17 | `TransformCoords` moves with the CRS | `Transformer` uses it for shifts that change no coordinates |
+| 2026-12-17 | `crs_meta.json.gz` is test data, not embedded | Only `TestBuiltinCRSDatums` reads it here; geozarr-go writes rioxarray's attributes from its own copy |
+| 2026-12-17 | Errors say `geodesy:`, and `ErrUnsupported` is geodesy's | geozarr-go can set its `ErrUnsupported` to geodesy's, so `errors.Is` holds for both |
+| 2026-12-17 | Geoid fixtures are windows of the CDN's grids, as GTX | The root reads GTX with the standard library; `cct` gives the same heights with them as with the GeoTIFFs |
+| 2026-12-17 | The live checks are opt-in: `GEODESY_PROJ` for PROJ and the CDN, `GEODESY_PYTHON` for pyproj | The default checks need no network, PROJ or Python, as geozarr-go's do |
+
+## Where the sources overlapped
+
+geozarr-go's `helmert.go`, `transformer.go` and `vgrid.go` and frame's
+`helmert.go`, `geoid.go` and `transform.go` each convert to and from
+geocentric coordinates, apply ITRF2020 to NAD83(2011) (1), and interpolate
+geoid grids. Each pair was compared with PROJ 9.7.1 in a scratch module that
+held frame's code as it is at the commit above, with `cct`.
+
+### Geocentric conversion
+
+Points at every half degree of latitude, at five longitudes, from 500 m below
+the ellipsoid to 9 km above it, and 5000 random ones (24,855 in all), were
+converted to geocentric coordinates by `cct +proj=cart`, and back by each
+implementation and by `cct -d 15 -I +proj=cart`, on GRS 1980 and WGS 84:
+
+| | Horizontally from PROJ | Height from PROJ | Time per point |
+| --- | --- | --- | --- |
+| geozarr-go's `CRS.Geodetic` (PROJ's `cart.cpp`) | 6.3e-9 m | 4.7e-9 m | 76 ns |
+| frame's `fromECEF` (one Bowring step, height along the normal) | 6.1e-9 m | 8.6e-7 m | 49 ns |
+
+Both are one step of Bowring's method; frame computes the height without
+dividing by cos φ and the sines from square roots. Its heights are within a
+micrometre, as its comment says, but not PROJ's. geodesy keeps PROJ's, which
+costs 27 ns a point: a billion points take 27 s more. frame's round-trip test
+(`TestFromECEFWithinAMicrometre`) runs on the kept code as
+`TestGeodeticWithinAMicrometre`, with the same bound.
+
+### Helmert
+
+2000 random points over the contiguous US, at epochs from 2000 to 2030,
+through the inverse of ITRF2020 to NAD83(2011) (1), against `cct -d 9 -I
++proj=helmert ... +convention=coordinate_frame`:
+
+| | From PROJ |
+| --- | --- |
+| geozarr-go's `Helmert.Inverse` | 2.8e-9 m |
+| frame's `helmert.inverse` | 2.8e-9 m |
+
+The two gave the same coordinates for every point: 0 m apart. geozarr-go's
+is also checked against 420 of PROJ's shifts between seven frames
+(`TestTransformerMatchesPROJ`, to 1 µm).
+
+### Geoid interpolation
+
+3000 random points in each grid, against `cct -d 12 +proj=vgridshift`:
+
+| Grid | geozarr-go's `VerticalGrid` | frame's `geoid.at` |
+| --- | --- | --- |
+| GEOID18, the Seattle window in testdata | 7.5e-13 m from PROJ | 8.1e-13 m from PROJ |
+| EGM2008, the Seattle window | 6.9e-13 m | 6.9e-13 m |
+| `vgrid_regional.gtx`, with nodes without data | 6e-13 m, and fails exactly where PROJ fails | 6e-13 m, but refuses 512 points PROJ interpolates |
+
+PROJ interpolates between the nodes of a cell that have data, weighted by
+their share; frame refused any cell with a node without data. GEOID18 has no
+such nodes in the contiguous US, so frame's choice never changed a height
+there, but it would at a coast or an edge.
+
+One edge remains as geozarr-go has it: exactly on a node without data, which
+node's neighbours interpolate depends on the last bit of the position. `cct`
+converts degrees as `deg·π/180` and Go as `deg·(π/180)`, so on such a node of
+`vgrid_regional.gtx` (123°W, 24.75°N) PROJ gives -30.791 and Go -30.648. A
+point a bit off the node agrees.
+
+### The target's ellipsoid
+
+geozarr-go's `Transformer` and frame's `Transformer` both end NAD83(2011) to
+WGS 84 (G2296) on the WGS 84 ellipsoid, and PROJ does too:
+
+```sh
+projinfo -s EPSG:6339+5703 -t EPSG:10606+3855 --spatial-test intersects -o PROJ
+#   ... +step +inv +proj=helmert ... +step +inv +proj=cart +ellps=WGS84 ...
+```
+
+frame's tests compare with points PROJ 9.5.1 took through ITRF2020 on GRS 1980
+(`frame/testdata/proj.json`), a tenth of a millimetre away, as their comment
+says. The acceptance case compares with the whole operation, to 1 µm.
+
+## Missing grids
+
+With the grids on the CDN, PROJ 9.7.1 moves the acceptance case's first point
+to 28.803728551 m above EGM2008. Without them:
+
+```sh
+echo "550000 5274000 30 2020.0" | PROJ_NETWORK=OFF cs2cs -d 12 EPSG:6339+5703 EPSG:10606+3855
+# 47.617477532784	-122.334640509726 29.684097890742 2020.0
+echo "550000 5274000 30 2020.0" | PROJ_NETWORK=OFF cs2cs --only-best -d 12 EPSG:6339+5703 EPSG:10606+3855
+# Attempt to use coordinate operation ... failed. Grid us_nga_egm08_25.tif is not available. ...
+# *	* inf 2020.0
+```
+
+By default PROJ drops both geoids and gives a height 0.88 m off, without an
+error. geodesy fails instead: `NewTransformer` with `ErrGridNotFound` when a
+`GridSource` has no grid of that name, and `Point` with `ErrOutsideDomain`
+outside the window it read or in a cell without data (`TestSurveyMissingGeoid`,
+`TestLiveMissingGrid`).
+
+## Tolerances
+
+geozarr-go's: 1 µm for datum shifts against `cs2cs`; 1e-9 m for heights
+through GTX grids against `cct`; 1e-6 m for windows of PROJ's GeoTIFF grids.
+The acceptance case, which chains both, uses 1 µm; it is 5.3e-8 m from PROJ.
+frame's own comparisons keep frame's 2 mm, as they compare with points taken
+through GRS 1980.
+
+## Other Go libraries
+
+Read from their source at the versions `go mod download` fetched on 17
+December 2026: github.com/go-spatial/proj v0.3.0 (31 December 2024) and
+github.com/knoweather/simple-proj v0.3.0 (11 December 2026). Both are MIT.
+
+| | go-spatial/proj | simple-proj | geodesy-go |
+| --- | --- | --- | --- |
+| Projections | 9 PROJ 5.0.1 names: aea (leac), aeqd, airy, august, eqc, etmerc (utm), merc; EPSG conversions from 4326 to 3395, 3857 and 4087 only | 11: latlong, eqc, geos, stere, laea, lcc, merc, tmerc, aeqd (with Karney's geodesics), utm, ob_tran | 15 of PROJ 9.8's, with UPS, sterea, aea, cea, sinu and webmerc; no aeqd |
+| CRS input | PROJ strings | PROJ strings, a subset of WKT1 and WKT2, EPSG 4326, 4269, 3857, 900913 and WGS 84 UTM | PROJ strings, WKT1 (GDAL and ESRI), WKT2 2015 and 2019, PROJJSON, 249 EPSG CRSs and seven UTM families |
+| Datum shifts | `+towgs84` and `+nadgrids` are parsed, never applied | `+towgs84`, 3 and 7 parameters, through WGS 84; refuses `+nadgrids` and other `+datum`s | EPSG's transformations between NAD83(2011), three ITRFs and three WGS 84 realizations, through the steps PROJ chooses; reads but ignores `+towgs84` |
+| Vertical datums | refuses `+geoidgrids` | refuses `+geoidgrids` and `+vunits` | compound CRSs' vertical datums; NAVD88, EGM96 and EGM2008 heights |
+| Coordinate epochs | no | no ("dynamic datums out of scope") | time-dependent Helmert at the coordinates' epoch |
+| Grid interpolation | no | no | PROJ's `vgridshift`, GTX and (projgrid) GeoTIFF, local or from the CDN, in windows |
+| Checked against | PROJ 5's `gie` files | pyproj 3.8.0 / PROJ 9.8.1 fixtures | PROJ 9.7.1 `cs2cs`, `cct` and `projinfo`; pyproj 3.8.0 for every built-in CRS |
+| wasm | builds for js/wasm and wasip1/wasm | builds for both; its tests run under Node, and a `wasm` package exposes it to JavaScript | builds for both (projgrid too); the tests run natively only |
+
+geodesy-go adds what neither has: reference frames that move, the epoch they
+are at, vertical datums and the geoid grids between them, and PROJ's choice
+of operation between frames, with a missing grid an error. It leaves out what
+they have and it does not need yet: `+towgs84` and NTv2 shifts, aeqd and
+geodesics, batch APIs, and a JavaScript binding. Neither library is a base to
+build on for this: go-spatial/proj has no datum shifts and few projections,
+and simple-proj refuses grids and moving frames by design.

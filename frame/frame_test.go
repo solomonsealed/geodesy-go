@@ -1,0 +1,223 @@
+package frame
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"math"
+	"os"
+	"testing"
+
+	geodesy "github.com/solomonsealed/geodesy-go"
+)
+
+// kingCounty2021 is the WKT in every tile of USGS's WA_KingCounty_2021_B21.
+const kingCounty2021 = `COMPD_CS["NAD83(2011) / Washington North (ftUS) + NAVD88 height (ftUS) - Geoid18 (ftUS)",PROJCS["NAD83(2011) / Washington North (ftUS)",GEOGCS["NAD83(2011)",DATUM["NAD83 (National Spatial Reference System 2011)",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","1116"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","6318"]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",48.73333333333333],PARAMETER["standard_parallel_2",47.5],PARAMETER["latitude_of_origin",47],PARAMETER["central_meridian",-120.8333333333333],PARAMETER["false_easting",1640416.667],PARAMETER["false_northing",0],UNIT["US survey foot",0.3048006096012192,AUTHORITY["EPSG","9003"]],AXIS["X",EAST],AXIS["Y",NORTH],AUTHORITY["EPSG","6597"]],VERT_CS["NAVD88 height (ftUS) - Geoid18 (ftUS)",VERT_DATUM["North American Vertical Datum 1988",2005,AUTHORITY["EPSG","5103"]],UNIT["US survey foot",0.3048006096012192,AUTHORITY["EPSG","9003"]],AXIS["Up",UP],AUTHORITY["EPSG","6360"]]]`
+
+// A row of testdata/proj.json: one point through PROJ 9.5.1's cs2cs, step by
+// step, with its network grids.
+type projRow struct {
+	EFt        float64 `json:"e_ftus"`
+	NFt        float64 `json:"n_ftus"`
+	ZFt        float64 `json:"z_ftus"`
+	NADLat     float64 `json:"nad83_lat"`
+	NADLon     float64 `json:"nad83_lon"`
+	NAVD88     float64 `json:"navd88_m"`
+	NADh       float64 `json:"nad83_h"`
+	HelmertLat float64 `json:"helmert_lat"`
+	HelmertLon float64 `json:"helmert_lon"`
+	Helmerth   float64 `json:"helmert_h"`
+	ITRFLat    float64 `json:"itrf_lat"`
+	ITRFLon    float64 `json:"itrf_lon"`
+	ITRFh      float64 `json:"itrf_h"`
+	EGM2008    float64 `json:"egm2008_m"`
+	UTMX       float64 `json:"utm10_x"`
+	UTMY       float64 `json:"utm10_y"`
+}
+
+func loadPROJ(t testing.TB) []projRow {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/proj.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []projRow
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// Degrees of latitude are 111 km: 1e-9 degrees is 0.1 mm.
+const degTol = 1e-9
+
+// The datums frames name, as geodesy names them.
+const (
+	g2296    = "World Geodetic System 1984 (G2296)"
+	itrf2020 = "International Terrestrial Reference Frame 2020"
+)
+
+// utm10 returns WGS 84 / UTM zone 10N in WGS 84 (G2296): the world grid's
+// zone 10, as geographyart-go's world grid targets it.
+func utm10(t testing.TB) *geodesy.CRS {
+	t.Helper()
+	c, err := geodesy.CRSFromCode("EPSG:32610")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Datum = g2296
+	return c
+}
+
+// seattleGrids reads the windows of GEOID18 and EGM2008 around Seattle in
+// ../testdata, node for node as PROJ's grids have them.
+func seattleGrids(t testing.TB) geodesy.GridMap {
+	t.Helper()
+	m := geodesy.GridMap{}
+	for name, file := range map[string]string{
+		GridGEOID18: "../testdata/us_noaa_g2018u0_seattle.gtx",
+		GridEGM2008: "../testdata/us_nga_egm08_25_seattle.gtx",
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := geodesy.ReadGTX(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[name] = g
+	}
+	return m
+}
+
+func TestInspectKingCounty(t *testing.T) {
+	s, err := Inspect(kingCounty2021, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Datum != NAD83_2011 || s.Vertical != NAVD88 || math.Abs(s.ZToMetre-0.3048006096012192) > 1e-15 {
+		t.Fatalf("got %+v", s)
+	}
+	if len(s.Assumed) != 0 {
+		t.Fatalf("assumed %v, want nothing", s.Assumed)
+	}
+}
+
+func TestInspectRefusesUnnamedVertical(t *testing.T) {
+	wkt := `PROJCS["WGS 84 / UTM zone 10N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-123],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32610"]]`
+	if _, err := Inspect(wkt, nil); err == nil {
+		t.Fatal("a CRS without a vertical datum was accepted")
+	}
+	s, err := Inspect(wkt, &Overrides{Vertical: EGM2008})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Datum != WGS84 || s.ZToMetre != 1 {
+		t.Fatalf("got %+v", s)
+	}
+}
+
+func TestProjectionMatchesPROJ(t *testing.T) {
+	s, err := Inspect(kingCounty2021, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range loadPROJ(t) {
+		lon, lat, err := s.CRS.Inverse(r.EFt, r.NFt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(lon-r.NADLon) > degTol || math.Abs(lat-r.NADLat) > degTol {
+			t.Errorf("(%v, %v): got %.10f %.10f, PROJ %.10f %.10f", r.EFt, r.NFt, lon, lat, r.NADLon, r.NADLat)
+		}
+	}
+}
+
+// The datum shift from NAD83(2011) to ITRF2020 (EPSG:9989, on GRS 1980) at
+// 2020.0, as PROJ 9.5.1 shifts proj.json's points.
+func TestHelmertMatchesPROJ(t *testing.T) {
+	from, err := geodesy.ParseProjString("+proj=longlat +ellps=GRS80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	from.Datum = nad83
+	to := from.Geographic()
+	to.Datum = itrf2020
+	tr, err := geodesy.NewTransformer(from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range loadPROJ(t) {
+		lon, lat, h, err := tr.Transform(r.NADLon, r.NADLat, r.NADh, 2020.0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(lon-r.HelmertLon) > degTol || math.Abs(lat-r.HelmertLat) > degTol || math.Abs(h-r.Helmerth) > 1e-4 {
+			t.Errorf("got %.10f %.10f %.5f, PROJ %.10f %.10f %.5f", lon, lat, h, r.HelmertLon, r.HelmertLat, r.Helmerth)
+		}
+	}
+}
+
+// zeroGrids returns EGM2008 and GEOID18 grids of zeros over Washington, so
+// Point runs without PROJ's: 70 × 40 nodes 0.1° apart.
+func zeroGrids() geodesy.GridMap {
+	m := geodesy.GridMap{}
+	for _, name := range []string{GridEGM2008, GridGEOID18} {
+		g, err := geodesy.NewVerticalGrid(-124.95, 49.95, 0.1, -0.1, 70, 40, make([]float32, 70*40))
+		if err != nil {
+			panic(err)
+		}
+		m[name] = g
+	}
+	return m
+}
+
+// BenchmarkPoint moves King County's points into zone 10, as sorting its
+// survey does: feet, NAD83(2011) and NAVD88 to metres, WGS 84 (G2296) and
+// EGM2008, with geoid grids of zeros.
+func BenchmarkPoint(b *testing.B) {
+	s, err := Inspect(kingCounty2021, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	box := Box{West: -124, South: 46, East: -120, North: 49}
+	tr, err := NewTransformer(context.Background(), s, Target{CRS: utm10(b), Vertical: EGM2008, Epoch: 2020}, box, zeroGrids())
+	if err != nil {
+		b.Fatal(err)
+	}
+	rows := loadPROJ(b)
+	for i := 0; b.Loop(); i++ {
+		r := rows[i%len(rows)]
+		if _, _, _, err := tr.Point(r.EFt, r.NFt, r.ZFt); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// TestTransformerMatchesPROJ runs the whole chain from King County's survey
+// into zone 10 with the windows of the geoid grids in ../testdata, and
+// compares it with PROJ 9.5.1's steps in proj.json.
+func TestTransformerMatchesPROJ(t *testing.T) {
+	s, err := Inspect(kingCounty2021, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := Box{West: -124, South: 46, East: -120, North: 49}
+	tr, err := NewTransformer(context.Background(), s, Target{CRS: utm10(t), Vertical: EGM2008, Epoch: 2020}, box, seattleGrids(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range loadPROJ(t) {
+		x, y, z, err := tr.Point(r.EFt, r.NFt, r.ZFt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The grid's ellipsoid is WGS 84's, proj.json's ITRF2020 is GRS 1980's:
+		// a tenth of a millimetre apart. Heights interpolate two grids.
+		t.Logf("dx %.5f dy %.5f dz %.5f", x-r.UTMX, y-r.UTMY, z-r.EGM2008)
+		if math.Abs(x-r.UTMX) > 2e-3 || math.Abs(y-r.UTMY) > 2e-3 || math.Abs(z-r.EGM2008) > 2e-3 {
+			t.Errorf("(%v, %v, %v): got %.4f %.4f %.4f, PROJ %.4f %.4f %.4f", r.EFt, r.NFt, r.ZFt, x, y, z, r.UTMX, r.UTMY, r.EGM2008)
+		}
+	}
+}
