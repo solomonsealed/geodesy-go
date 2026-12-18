@@ -60,10 +60,18 @@ func NewVerticalGrid(lon0, lat0, dlon, dlat float64, width, height int, values [
 	return g, nil
 }
 
+// gtxPiece is how many values ReadGTX reads at a time.
+const gtxPiece = 1 << 14
+
 // ReadGTX reads a grid in the GTX format of NOAA's VDatum, which PROJ reads
 // too (egm96_15.gtx, say). As PROJ does, it moves a grid that starts at
 // 180°E or beyond by 360°, and takes -88.8888 and values beyond ±1000 m
 // for missing data.
+//
+// It reads the values 64 KiB at a time and makes room for them as they
+// arrive, so a file shorter than its header claims fails with
+// io.ErrUnexpectedEOF having allocated in proportion to what it holds, not
+// to what the header claims.
 func ReadGTX(r io.Reader) (*VerticalGrid, error) {
 	var h struct {
 		Lat0, Lon0, DLat, DLon float64
@@ -78,13 +86,30 @@ func ReadGTX(r io.Reader) (*VerticalGrid, error) {
 	if h.Lon0 >= 180 {
 		h.Lon0 -= 360
 	}
-	values := make([]float32, int(h.Rows)*int(h.Cols))
-	if err := binary.Read(r, binary.BigEndian, values); err != nil {
-		return nil, fmt.Errorf("geodesy: GTX values: %w", err)
-	}
-	for i, v := range values {
-		if v == -88.8888 || v > 1000 || v < -1000 {
-			values[i] = float32(math.NaN())
+	// The header's size is only a claim: values doubles as they arrive,
+	// up to it.
+	n := int(h.Rows) * int(h.Cols)
+	piece := make([]byte, 4*min(n, gtxPiece))
+	values := make([]float32, 0, min(n, gtxPiece))
+	for len(values) < n {
+		if len(values) == cap(values) {
+			grown := make([]float32, len(values), min(n, 2*cap(values)))
+			copy(grown, values)
+			values = grown
+		}
+		b := piece[:4*min(n-len(values), gtxPiece)]
+		if k, err := io.ReadFull(r, b); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, fmt.Errorf("geodesy: GTX values: %d of the header's %d × %d nodes: %w", len(values)+k/4, h.Cols, h.Rows, err)
+		}
+		for i := 0; i < len(b); i += 4 {
+			v := math.Float32frombits(binary.BigEndian.Uint32(b[i:]))
+			if v == -88.8888 || v > 1000 || v < -1000 {
+				v = float32(math.NaN())
+			}
+			values = append(values, v)
 		}
 	}
 	return NewVerticalGrid(h.Lon0, h.Lat0, h.DLon, h.DLat, int(h.Cols), int(h.Rows), values)
