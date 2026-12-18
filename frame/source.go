@@ -75,14 +75,15 @@ type Overrides struct {
 
 // Inspect reads a source's frame from the WKT of its CRS, compound or not,
 // as geodesy.ParseWKT reads it: the CRS's Datum, VerticalDatum and
-// VerticalUnits. Overrides win over the WKT. A WKT without a vertical CRS
-// needs Vertical overridden: heights in an unnamed datum are refused, not
+// VerticalUnits. Trailing NULs, which end the WKT a LAS file stores, are
+// ignored. Overrides win over the WKT. A WKT without a vertical CRS needs
+// Vertical overridden: heights in an unnamed datum are refused, not
 // guessed.
 func Inspect(wkt string, o *Overrides) (*Source, error) {
 	if o == nil {
 		o = &Overrides{}
 	}
-	crs, err := geodesy.ParseWKT(wkt)
+	crs, err := geodesy.ParseWKT(strings.TrimRight(wkt, "\x00"))
 	if err != nil {
 		return nil, fmt.Errorf("frame: horizontal CRS: %w", err)
 	}
