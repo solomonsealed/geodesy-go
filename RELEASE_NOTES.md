@@ -1,4 +1,4 @@
-# v0.1.0 release notes (draft)
+# v0.1.0
 
 ## Highlights
 
@@ -15,6 +15,16 @@
   target frame: NAD83(2011) with NAVD88 heights to WGS 84 (G2296) with
   EGM2008 heights matches PROJ 9.7.1 to 0.1 µm. The code comes from
   geographyart-go's `frame` package, without its world grid.
+- What geodesy-go can't represent is refused, not approximated: a prime
+  meridian other than Greenwich, PROJ's `R_V`, `R_a` and other spheres taken
+  from the ellipsoid, and WKT or PROJJSON nested more than 64 levels deep.
+- Requires Go 1.26. The root module has no dependencies; `projgrid` requires
+  geotiff-go v0.1.1 and zarr-go v0.3.0.
+
+## Known issues
+
+- PROJJSON with a bare `NaN` or `Infinity` is refused
+  ([#19](https://github.com/solomonsealed/geodesy-go/issues/19)).
 
 ## Release verification
 
@@ -30,3 +40,8 @@ Keep the PROJ version the live run reports, and the pyproj versions
 `TestOracleVersions` logs. Before tagging, have `projgrid` require the
 release commit of the root module, then tag the root (`v0.1.0`) and
 `projgrid` (`projgrid/v0.1.0`).
+
+For v0.1.0, on commit `4e66480`: CI passed. `projgrid`'s live tests matched
+PROJ 9.7.1's `cct` and `cs2cs` to 5e-10 m on the g2018u0 and EGM2008 grids
+and 5.3e-8 m on the survey. `TestCRSCodes` matched pyproj 3.8.0 (PROJ 9.8.1,
+numpy 2.5.4, Python 3.14.7) on every built-in code.
