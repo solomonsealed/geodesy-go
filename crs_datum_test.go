@@ -77,3 +77,44 @@ func TestCRSDatum(t *testing.T) {
 		}
 	}
 }
+
+// The unit of a compound CRS's heights. EPSG:6597+6360's are US survey
+// feet, as PROJ 9.7.1 writes the CRS in WKT1 (GDAL's and ESRI's), WKT2 2019
+// and PROJJSON (the last two without their usages):
+//
+//	projinfo -o WKT1_GDAL --single-line -q EPSG:6597+6360
+//	projinfo -o WKT1_ESRI --single-line -q EPSG:6597+6360
+//	projinfo -o WKT2_2019 --single-line -q EPSG:6597+6360
+//	projinfo -o PROJJSON --single-line -q EPSG:6597+6360
+//
+// datumCases' compound CRSs have heights in metres, and its others none.
+func TestCRSVerticalUnits(t *testing.T) {
+	type unitCase struct {
+		def  string
+		unit float64
+	}
+	const ftUS = 0.304800609601219
+	cases := []unitCase{
+		{`COMPD_CS["NAD83(2011) / Washington North (ftUS) + NAVD88 height (ftUS)",PROJCS["NAD83(2011) / Washington North (ftUS)",GEOGCS["NAD83(2011)",DATUM["NAD83_National_Spatial_Reference_System_2011",SPHEROID["GRS 1980",6378137,298.257222101,AUTHORITY["EPSG","7019"]],AUTHORITY["EPSG","1116"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","6318"]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["latitude_of_origin",47],PARAMETER["central_meridian",-120.833333333333],PARAMETER["standard_parallel_1",48.7333333333333],PARAMETER["standard_parallel_2",47.5],PARAMETER["false_easting",1640416.667],PARAMETER["false_northing",0],UNIT["US survey foot",0.304800609601219,AUTHORITY["EPSG","9003"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],AUTHORITY["EPSG","6597"]],VERT_CS["NAVD88 height (ftUS)",VERT_DATUM["North American Vertical Datum 1988",2005,AUTHORITY["EPSG","5103"]],UNIT["US survey foot",0.304800609601219,AUTHORITY["EPSG","9003"]],AXIS["Gravity-related height",UP],AUTHORITY["EPSG","6360"]]]`, ftUS},
+		{`PROJCS["NAD_1983_2011_StatePlane_Washington_North_FIPS_4601_Ft_US",GEOGCS["GCS_NAD_1983_2011",DATUM["D_NAD_1983_2011",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic"],PARAMETER["False_Easting",1640416.667],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",-120.833333333333],PARAMETER["Standard_Parallel_1",48.7333333333333],PARAMETER["Standard_Parallel_2",47.5],PARAMETER["Latitude_Of_Origin",47.0],UNIT["US survey foot",0.304800609601219]],VERTCS["NAVD88_height_(ftUS)",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["US survey foot",0.304800609601219]]`, ftUS},
+		{`COMPOUNDCRS["NAD83(2011) / Washington North (ftUS) + NAVD88 height (ftUS)",PROJCRS["NAD83(2011) / Washington North (ftUS)",BASEGEOGCRS["NAD83(2011)",DATUM["NAD83 (National Spatial Reference System 2011)",ELLIPSOID["GRS 1980",6378137,298.257222101,LENGTHUNIT["metre",1]],ANCHOREPOCH[2010]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",6318]],CONVERSION["SPCS83 Washington North zone (US survey foot)",METHOD["Lambert Conic Conformal (2SP)",ID["EPSG",9802]],PARAMETER["Latitude of false origin",47,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8821]],PARAMETER["Longitude of false origin",-120.833333333333,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8822]],PARAMETER["Latitude of 1st standard parallel",48.7333333333333,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8823]],PARAMETER["Latitude of 2nd standard parallel",47.5,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8824]],PARAMETER["Easting at false origin",1640416.667,LENGTHUNIT["US survey foot",0.304800609601219],ID["EPSG",8826]],PARAMETER["Northing at false origin",0,LENGTHUNIT["US survey foot",0.304800609601219],ID["EPSG",8827]]],CS[Cartesian,2],AXIS["easting (X)",east,ORDER[1],LENGTHUNIT["US survey foot",0.304800609601219]],AXIS["northing (Y)",north,ORDER[2],LENGTHUNIT["US survey foot",0.304800609601219]],ID["EPSG",6597]],VERTCRS["NAVD88 height (ftUS)",VDATUM["North American Vertical Datum 1988"],CS[vertical,1],AXIS["gravity-related height (H)",up,LENGTHUNIT["US survey foot",0.304800609601219]],ID["EPSG",6360]]]`, ftUS},
+		{`{"type":"CompoundCRS","name":"NAD83(2011) / Washington North (ftUS) + NAVD88 height (ftUS)","components":[{"type":"ProjectedCRS","name":"NAD83(2011) / Washington North (ftUS)","base_crs":{"type":"GeographicCRS","name":"NAD83(2011)","datum":{"type":"GeodeticReferenceFrame","name":"NAD83 (National Spatial Reference System 2011)","anchor_epoch":2010,"ellipsoid":{"name":"GRS 1980","semi_major_axis":6378137,"inverse_flattening":298.257222101}},"coordinate_system":{"subtype":"ellipsoidal","axis":[{"name":"Geodetic latitude","abbreviation":"Lat","direction":"north","unit":"degree"},{"name":"Geodetic longitude","abbreviation":"Lon","direction":"east","unit":"degree"}]},"id":{"authority":"EPSG","code":6318}},"conversion":{"name":"SPCS83 Washington North zone (US survey foot)","method":{"name":"Lambert Conic Conformal (2SP)","id":{"authority":"EPSG","code":9802}},"parameters":[{"name":"Latitude of false origin","value":47,"unit":"degree","id":{"authority":"EPSG","code":8821}},{"name":"Longitude of false origin","value":-120.833333333333,"unit":"degree","id":{"authority":"EPSG","code":8822}},{"name":"Latitude of 1st standard parallel","value":48.7333333333333,"unit":"degree","id":{"authority":"EPSG","code":8823}},{"name":"Latitude of 2nd standard parallel","value":47.5,"unit":"degree","id":{"authority":"EPSG","code":8824}},{"name":"Easting at false origin","value":1640416.667,"unit":{"type":"LinearUnit","name":"US survey foot","conversion_factor":0.304800609601219},"id":{"authority":"EPSG","code":8826}},{"name":"Northing at false origin","value":0,"unit":{"type":"LinearUnit","name":"US survey foot","conversion_factor":0.304800609601219},"id":{"authority":"EPSG","code":8827}}]},"coordinate_system":{"subtype":"Cartesian","axis":[{"name":"Easting","abbreviation":"X","direction":"east","unit":{"type":"LinearUnit","name":"US survey foot","conversion_factor":0.304800609601219}},{"name":"Northing","abbreviation":"Y","direction":"north","unit":{"type":"LinearUnit","name":"US survey foot","conversion_factor":0.304800609601219}}]},"id":{"authority":"EPSG","code":6597}},{"type":"VerticalCRS","name":"NAVD88 height (ftUS)","datum":{"type":"VerticalReferenceFrame","name":"North American Vertical Datum 1988"},"coordinate_system":{"subtype":"vertical","axis":[{"name":"Gravity-related height","abbreviation":"H","direction":"up","unit":{"type":"LinearUnit","name":"US survey foot","conversion_factor":0.304800609601219}}]},"id":{"authority":"EPSG","code":6360}}]}`, ftUS},
+	}
+	for _, tc := range datumCases {
+		if tc.vertical != "" {
+			cases = append(cases, unitCase{tc.def, 1})
+		} else {
+			cases = append(cases, unitCase{tc.def, 0})
+		}
+	}
+	for _, tc := range cases {
+		c, err := geo.ParseCRS(tc.def)
+		if err != nil {
+			t.Errorf("%.60s: %v", tc.def, err)
+			continue
+		}
+		if u := c.VerticalUnits(); u != tc.unit {
+			t.Errorf("%.60s: vertical unit %v, want %v", tc.def, u, tc.unit)
+		}
+	}
+}

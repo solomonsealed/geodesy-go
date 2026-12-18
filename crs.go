@@ -44,6 +44,7 @@ type CRS struct {
 	params   map[string]float64
 	strs     map[string]string
 	toMeter  float64
+	vunit    float64 // metres per unit of a compound CRS's heights, 0 if not given
 	over     bool
 
 	pp       *projParams
@@ -86,6 +87,11 @@ func (c *CRS) Ellipsoid() (a, rf float64) { return c.ell.a, c.rf }
 // Units returns the size of the CRS's linear unit in metres (1 for
 // geographic CRSs, whose unit is the degree).
 func (c *CRS) Units() float64 { return c.toMeter }
+
+// VerticalUnits returns the size in metres of the unit of a compound CRS's
+// heights, as its WKT or PROJJSON gives it for its vertical CRS: 0 if the
+// definition has no vertical CRS, or gives it no unit.
+func (c *CRS) VerticalUnits() float64 { return c.vunit }
 
 // Geographic returns the geographic CRS of the CRS: longitude and
 // latitude in degrees on its ellipsoid, with its Datum, and no name or

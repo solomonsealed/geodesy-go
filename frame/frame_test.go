@@ -104,6 +104,74 @@ func TestInspectKingCounty(t *testing.T) {
 	}
 }
 
+// ESRI writes a compound CRS as its horizontal CRS, a comma and its VERTCS,
+// and spells datums its own way. PROJ 9.7.1 reads these as EPSG:6339+5703
+// and EPSG:6597+6360, and writes them so:
+//
+//	projinfo -o WKT1_ESRI --single-line -q EPSG:6339+5703
+//	projinfo -o WKT1_ESRI --single-line -q EPSG:6597+6360
+func TestInspectESRI(t *testing.T) {
+	const washingtonNorthESRI = `PROJCS["NAD_1983_2011_StatePlane_Washington_North_FIPS_4601_Ft_US",GEOGCS["GCS_NAD_1983_2011",DATUM["D_NAD_1983_2011",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic"],PARAMETER["False_Easting",1640416.667],PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",-120.833333333333],PARAMETER["Standard_Parallel_1",48.7333333333333],PARAMETER["Standard_Parallel_2",47.5],PARAMETER["Latitude_Of_Origin",47.0],UNIT["US survey foot",0.304800609601219]],VERTCS["NAVD88_height_(ftUS)",VDATUM["North_American_Vertical_Datum_1988"],PARAMETER["Vertical_Shift",0.0],PARAMETER["Direction",1.0],UNIT["US survey foot",0.304800609601219]]`
+	for _, c := range []struct {
+		wkt      string
+		zToMetre float64
+	}{
+		{survey6339ESRI, 1},
+		{washingtonNorthESRI, 0.304800609601219},
+	} {
+		for _, o := range []*Overrides{nil, {Datum: NAD83_2011}, {Vertical: NAVD88}} {
+			s, err := Inspect(c.wkt, o)
+			if err != nil {
+				t.Errorf("%.40s with %+v: %v", c.wkt, o, err)
+				continue
+			}
+			if s.Datum != NAD83_2011 || s.Vertical != NAVD88 || s.ZToMetre != c.zToMetre || len(s.Assumed) != 0 {
+				t.Errorf("%.40s with %+v: got %+v, want NAD83(2011), NAVD88 and %v m, assuming nothing", c.wkt, o, s, c.zToMetre)
+			}
+		}
+	}
+}
+
+// The datums Inspect once placed by their EPSG codes, by the names PROJ
+// 9.7.1 gives them, which geodesy.ParseWKT reads WKT's spellings of as:
+//
+//	projinfo -k datum -o PROJJSON -q EPSG:$code
+func TestDatumNames(t *testing.T) {
+	for _, c := range []struct {
+		code  int
+		name  string
+		datum Datum
+	}{
+		{1116, "NAD83 (National Spatial Reference System 2011)", NAD83_2011},
+		{6269, "North American Datum 1983", NAD83_2011},
+		{6152, "NAD83 (High Accuracy Reference Network)", NAD83_2011},
+		{6759, "NAD83 (National Spatial Reference System 2007)", NAD83_2011},
+		{1133, "NAD83 (Continuously Operating Reference Station 1996)", NAD83_2011},
+		{6140, "NAD83 Canadian Spatial Reference System", NAD83_CSRS},
+		{1197, "North American Datum of 1983 (CSRS) version 6", NAD83_CSRS},
+		{1198, "North American Datum of 1983 (CSRS) version 7", NAD83_CSRS},
+		{6326, "World Geodetic System 1984", WGS84},
+		{1309, "World Geodetic System 1984 (G2139)", WGS84},
+	} {
+		if d, ok := datumOf(c.name); d != c.datum || !ok {
+			t.Errorf("EPSG:%d %q: %q, %v, want %q", c.code, c.name, d, ok, c.datum)
+		}
+	}
+	for _, c := range []struct {
+		code     int
+		name     string
+		vertical Vertical
+	}{
+		{5103, "North American Vertical Datum 1988", NAVD88},
+		{1027, "EGM2008 geoid", EGM2008},
+		{5171, "EGM96 geoid", EGM96},
+	} {
+		if v, ok := verticalOf(c.name); v != c.vertical || !ok {
+			t.Errorf("EPSG:%d %q: %q, %v, want %q", c.code, c.name, v, ok, c.vertical)
+		}
+	}
+}
+
 func TestInspectRefusesUnnamedVertical(t *testing.T) {
 	wkt := `PROJCS["WGS 84 / UTM zone 10N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-123],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32610"]]`
 	if _, err := Inspect(wkt, nil); err == nil {

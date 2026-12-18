@@ -23,6 +23,7 @@ the ones the sources left open.
 | 2026-12-17 | Errors say `geodesy:`, and `ErrUnsupported` is geodesy's | geozarr-go can set its `ErrUnsupported` to geodesy's, so `errors.Is` holds for both |
 | 2026-12-17 | Geoid fixtures are windows of the CDN's grids, as GTX | The root reads GTX with the standard library; `cct` gives the same heights with them as with the GeoTIFFs |
 | 2026-12-17 | The live checks are opt-in: `GEODESY_PROJ` for PROJ and the CDN, `GEODESY_PYTHON` for pyproj | The default checks need no network, PROJ or Python, as geozarr-go's do |
+| 2026-12-18 | frame reads WKT with `ParseWKT` alone, and places datums by the names it gives them, not by EPSG codes | frame's own parser stopped before ESRI's `VERTCS` and knew none of ESRI's datum names ([#6](https://github.com/solomonsealed/geodesy-go/issues/6)). PROJ keeps a datum's name as the WKT spells it, beside its code. frame's codes 1199 to 1201 were not NAD83(CSRS). Of PROJ 9.7.1's WKT1 (GDAL and ESRI) and WKT2 (2015 and 2019) of 19 CRSs, alone and with five vertical CRSs, `Inspect` refuses none it read before |
 
 ## Where the sources overlapped
 
