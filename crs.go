@@ -372,6 +372,9 @@ func ParseProjString(s string) (*CRS, error) {
 			if err != nil {
 				return 0, fmt.Errorf("geodesy: PROJ string: +%s: %w", k, err)
 			}
+			if !finite(x) {
+				return 0, fmt.Errorf("geodesy: PROJ string: non-finite +%s=%s", k, v)
+			}
 			return x, nil
 		}
 		var err error
@@ -416,10 +419,13 @@ func ParseProjString(s string) (*CRS, error) {
 			if numer, denom, ok := strings.Cut(v, "/"); ok {
 				n, err1 := strconv.ParseFloat(numer, 64)
 				d, err2 := strconv.ParseFloat(denom, 64)
-				if err1 != nil || err2 != nil || d == 0 {
+				if err1 != nil || err2 != nil || !finite(n) || !finite(d) || d == 0 {
 					return nil, fmt.Errorf("geodesy: PROJ string: invalid +to_meter=%s", v)
 				}
 				toMeter = n / d
+				if !finite(toMeter) || toMeter <= 0 {
+					return nil, fmt.Errorf("geodesy: PROJ string: invalid +to_meter=%s", v)
+				}
 			} else if toMeter, err = num(); err == nil && toMeter <= 0 {
 				err = fmt.Errorf("geodesy: PROJ string: invalid +to_meter=%s", v)
 			}
