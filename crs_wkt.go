@@ -292,6 +292,24 @@ func wktEllipsoid(n *wktNode) (ellipsoidParams, float64, error) {
 	return ell, inv, nil
 }
 
+// wktGreenwich refuses the geographic CRS node n if its PRIMEM is not
+// Greenwich, as ParseProjString refuses +pm: TransformCoords and
+// Transformer take every CRS's longitudes as counted from Greenwich.
+func wktGreenwich(n *wktNode) error {
+	pm := n.find("PRIMEM", "PRIMEMERIDIAN")
+	if pm == nil {
+		return nil
+	}
+	lon, ok := pm.num(1)
+	if !ok {
+		return fmt.Errorf("geodesy: invalid WKT: PRIMEM without a longitude")
+	}
+	if lon != 0 {
+		return fmt.Errorf("%w: prime meridian %q", ErrUnsupported, pm.str(0))
+	}
+	return nil
+}
+
 // wktUnit returns the conversion factor of a UNIT-like child of n.
 func wktUnit(n *wktNode, keys ...string) float64 {
 	if u := n.node(keys...); u != nil {
@@ -359,6 +377,9 @@ func geogcsWKT1(n *wktNode) (*CRS, error) {
 		}
 		return named(c, n), nil
 	}
+	if err := wktGreenwich(n); err != nil {
+		return nil, err
+	}
 	ell, rf, err := wktEllipsoid(n)
 	if err != nil {
 		return nil, err
@@ -384,6 +405,9 @@ func projcsWKT1(n *wktNode) (*CRS, error) {
 	geog := n.node("GEOGCS")
 	if geog == nil {
 		return nil, fmt.Errorf("geodesy: WKT PROJCS without GEOGCS")
+	}
+	if err := wktGreenwich(geog); err != nil {
+		return nil, err
 	}
 	ell, rf, err := wktEllipsoid(geog)
 	if err != nil {
@@ -515,6 +539,9 @@ func projcrsWKT2(n *wktNode) (*CRS, error) {
 	if base == nil {
 		return nil, fmt.Errorf("geodesy: WKT PROJCRS without a base CRS")
 	}
+	if err := wktGreenwich(base); err != nil {
+		return nil, err
+	}
 	ell, rf, err := wktEllipsoid(base)
 	if err != nil {
 		return nil, err
@@ -549,6 +576,9 @@ func geogcrsWKT2(n *wktNode) (*CRS, error) {
 		if conv == nil {
 			return nil, fmt.Errorf("geodesy: WKT derived CRS without DERIVINGCONVERSION")
 		}
+		if err := wktGreenwich(base); err != nil {
+			return nil, err
+		}
 		ell, rf, err := wktEllipsoid(base)
 		if err != nil {
 			return nil, err
@@ -569,6 +599,9 @@ func geogcrsWKT2(n *wktNode) (*CRS, error) {
 	}
 	if cs := n.node("CS"); cs != nil && len(cs.children) > 0 && !strings.EqualFold(cs.children[0].word, "ellipsoidal") {
 		return nil, fmt.Errorf("%w: geodetic CRS with a %s coordinate system", ErrUnsupported, cs.children[0].word)
+	}
+	if err := wktGreenwich(n); err != nil {
+		return nil, err
 	}
 	ell, rf, err := wktEllipsoid(n)
 	if err != nil {

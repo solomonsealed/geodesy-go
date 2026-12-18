@@ -134,7 +134,8 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   targets in NAVD88, whose geoid is on NAD83(2011).
 - **Projections beyond the list above are refused** with `ErrUnsupported`,
   as are geocentric and vertical CRSs (a compound CRS's horizontal part is
-  read, and the name of its vertical datum).
+  read, and the name of its vertical datum), and CRSs whose prime meridian
+  is not Greenwich (`+pm`, `PRIMEM`, `prime_meridian`).
 - **Errors** wrap `ErrUnsupported`, `ErrOutsideDomain` (a point a
   projection or grid does not cover), `ErrInvalidProjection`,
   `ErrGridNotFound` and `frame.ErrUnknownFrame`, for `errors.Is`.
