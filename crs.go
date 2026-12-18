@@ -499,18 +499,24 @@ var primeMeridians = map[string]float64{
 }
 
 // parseProjNumber parses a PROJ number, which may be in DMS form
-// ("10d30'15\"E").
+// ("10d30'15\"E"). As in PROJ's dmstor, the sign is the leading + or -
+// ("-0d30'" is -0.5), and a hemisphere letter replaces it.
 func parseProjNumber(v string) (float64, error) {
 	if f, err := strconv.ParseFloat(v, 64); err == nil {
 		return f, nil
 	}
 	s := strings.TrimSpace(v)
 	sign := 1.0
+	if rest, ok := strings.CutPrefix(s, "-"); ok {
+		sign, s = -1, rest
+	} else {
+		s = strings.TrimPrefix(s, "+")
+	}
 	switch {
 	case strings.HasSuffix(s, "W") || strings.HasSuffix(s, "S"):
 		sign, s = -1, s[:len(s)-1]
 	case strings.HasSuffix(s, "E") || strings.HasSuffix(s, "N"):
-		s = s[:len(s)-1]
+		sign, s = 1, s[:len(s)-1]
 	}
 	var total float64
 	for _, part := range []struct {
@@ -522,11 +528,8 @@ func parseProjNumber(v string) (float64, error) {
 			continue
 		}
 		n, err := strconv.ParseFloat(before, 64)
-		if err != nil {
+		if err != nil || strings.HasPrefix(before, "-") || strings.HasPrefix(before, "+") {
 			return 0, fmt.Errorf("invalid number %q", v)
-		}
-		if n < 0 {
-			sign, n = -sign, -n
 		}
 		total += n / part.div
 		s = after
