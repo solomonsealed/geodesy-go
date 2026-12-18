@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"reflect"
 	"testing"
 
 	geodesy "github.com/solomonsealed/geodesy-go"
@@ -172,12 +173,38 @@ func TestDatumNames(t *testing.T) {
 	}
 }
 
+// utm10WGS84 is WGS 84 / UTM zone 10N, without a vertical CRS.
+const utm10WGS84 = `PROJCS["WGS 84 / UTM zone 10N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-123],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32610"]]`
+
+// LAS stores its WKT null-terminated: Inspect reads it as it reads the WKT
+// without the NULs.
+func TestInspectNullTerminated(t *testing.T) {
+	for _, c := range []struct {
+		wkt string
+		o   *Overrides
+	}{
+		{utm10WGS84, &Overrides{Vertical: Ellipsoidal}},
+		{kingCounty2021, nil},
+		{survey6339ESRI, nil},
+	} {
+		want, err := Inspect(c.wkt, c.o)
+		if err != nil {
+			t.Fatalf("%.40s without NULs: %v", c.wkt, err)
+		}
+		for _, nuls := range []string{"\x00", "\x00\x00\x00"} {
+			got, err := Inspect(c.wkt+nuls, c.o)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%.40s and %d NULs: %+v, %v, want %+v", c.wkt, len(nuls), got, err, want)
+			}
+		}
+	}
+}
+
 func TestInspectRefusesUnnamedVertical(t *testing.T) {
-	wkt := `PROJCS["WGS 84 / UTM zone 10N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-123],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1],AUTHORITY["EPSG","32610"]]`
-	if _, err := Inspect(wkt, nil); err == nil {
+	if _, err := Inspect(utm10WGS84, nil); err == nil {
 		t.Fatal("a CRS without a vertical datum was accepted")
 	}
-	s, err := Inspect(wkt, &Overrides{Vertical: EGM2008})
+	s, err := Inspect(utm10WGS84, &Overrides{Vertical: EGM2008})
 	if err != nil {
 		t.Fatal(err)
 	}
