@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	github.com/solomonsealed/geodesy-go v0.0.0-20261218030553-a6987f4989b7
-	github.com/solomonsealed/geotiff-go v0.1.0
+	github.com/solomonsealed/geotiff-go v0.1.1
 	github.com/solomonsealed/zarr-go v0.3.0
 )
 
