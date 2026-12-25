@@ -16,6 +16,16 @@
   eastings were all infinite, without an error. A compound CRS whose
   horizontal component is invalid now returns that component's error, not
   `ErrUnsupported`.
+- A scale factor given with Lambert Conformal Conic (2SP) in WKT or PROJJSON
+  is ignored, whatever its value, as in PROJ
+  ([#34](https://github.com/solomonsealed/geodesy-go/issues/34)). It used to
+  be applied, without an error. A standard parallel that is not given is now
+  0, as in PROJ; with only one, the method used to be read as 1SP. ESRI's
+  `Lambert_Conformal_Conic`, PROJ strings with `+k_0` and every CRS in PROJ's
+  database read as before. EPSG:6201, EPSG:6202 and EPSG:6966 (NAD27 /
+  Michigan) need their factor of 1.0000382. A definition that names their
+  method `Lambert_Conformal_Conic_2SP`, as GDAL 2.4 did, is now up to 18.3 m
+  from them, as in PROJ. ESRI's method name keeps the factor.
 - An ellipsoid or a scale factor that PROJ refuses no longer projects
   ([#25](https://github.com/solomonsealed/geodesy-go/issues/25)). A
   semi-major axis or radius that is not positive, an inverse flattening of
