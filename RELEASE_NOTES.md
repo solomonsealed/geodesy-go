@@ -17,6 +17,25 @@
   not accept is now refused with `ErrUnsupported`. v0.1.3 does not accept keys
   that share more than a few values, also in some harmless files; a copy of
   such a file that GDAL writes opens. The grids on PROJ's CDN read as before.
+- `projgrid` reads the heights that PROJ's `vgridshift` reads in a GeoTIFF
+  grid ([#45](https://github.com/solomonsealed/geodesy-go/issues/45)). It used
+  to take the pixels of the first band as they are, without an error.
+  - The scale and offset of the band apply. Natural Resources Canada's
+    `ca_nrc_CGG2013*.tif` and `ca_nrc_HT2_*.tif` on PROJ's CDN hold
+    millimetres with a scale of 0.001, and used to read 1000 times too large.
+    If you corrected that yourself, for example with a `Multiplier` of 0.001,
+    stop doing so.
+  - If bands have descriptions, the last one described as `geoid_undulation`,
+    `vertical_offset`, `hydroid_height` or `ellipsoidal_height_offset` is read.
+    A grid without such a band is refused with `ErrUnsupported`, as PROJ
+    refuses it, also if it has only one band. Horizontal grids used to read as
+    if they held heights.
+  - Nodata is compared as a float32. Nodes with a nodata value such as
+    -88.8888, which no float32 equals, used to read as heights.
+  - A file of several grids, and a grid with a negative y scale, which PROJ and
+    GDAL put at different places, are refused with `ErrUnsupported`.
+
+  The other vertical grids on the CDN read as before.
 - A code that `RegisterCRS` maps to itself, or to a code that leads back to
   it, is an error where it is resolved
   ([#26](https://github.com/solomonsealed/geodesy-go/issues/26)).

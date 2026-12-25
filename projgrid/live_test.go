@@ -79,7 +79,8 @@ func proj(t *testing.T, program string, args []string, lines []string) ([][]floa
 // EGM2008 GeoTIFFs on the CDN with PROJ's vgridshift, forward and inverse, as
 // geozarr-go's TestPublicVerticalGrids compares them with pyproj's: at four
 // sites in the contiguous US, and for EGM2008 also at Everest and the
-// antimeridian.
+// antimeridian. Canada's HT2, compared at three sites there, holds int32
+// millimetres with a scale.
 func TestLiveVerticalGrids(t *testing.T) {
 	src := live(t)
 	us := [][2]float64{{-122.3321, 47.6062}, {-104.9903, 39.7392}, {-77.0369, 38.9072}, {-78, 38.036}}
@@ -89,6 +90,7 @@ func TestLiveVerticalGrids(t *testing.T) {
 	}{
 		{"us_noaa_g2018u0.tif", us},
 		{"us_nga_egm08_25.tif", append(us, [2]float64{86.925, 27.9881}, [2]float64{179.99, -16.5})},
+		{"ca_nrc_HT2_2010v70.tif", [][2]float64{{-123.1207, 49.2827}, {-90, 49.5}, {-79.3832, 43.6532}}},
 	} {
 		t.Run(tc.grid, func(t *testing.T) {
 			ctx := context.Background()
