@@ -133,10 +133,10 @@ func TestInspectESRI(t *testing.T) {
 	}
 }
 
-// PROJ writes a CRS with a geoid model in WKT2 with its vertical CRS in a
-// BOUNDCRS. This is EPSG:6339+6360, heights in US survey feet on a CRS in
-// metres, with GEOID18 added to its WKT1 as GDAL names a geoid grid there.
-// PROJ 9.7.1 writes it so (without the usage):
+// In WKT2, PROJ writes a vertical CRS bound to a geoid grid in a BOUNDCRS.
+// This is EPSG:6339+6360, heights in US survey feet on a CRS in metres, with
+// GEOID18 added to its WKT1 as GDAL names a geoid grid there. PROJ 9.7.1
+// writes it so (without the usage):
 //
 //	projinfo -o WKT2:2019 --single-line -q "$(projinfo -o WKT1_GDAL --single-line -q EPSG:6339+6360 |
 //		sed 's/1988",2005,/&EXTENSION["PROJ4_GRIDS","us_noaa_g2018u0.tif"],/')"

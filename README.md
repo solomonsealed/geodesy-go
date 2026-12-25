@@ -127,11 +127,13 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   WGS 84 UTM zones are on, is not a frame a shift reaches: set the CRS's
   `Datum` to a realization.
 - **Heights through vertical grids only**: GEOID18, EGM96 and EGM2008 in
-  `frame`; any grid with `VerticalShift`. A geoid grid that the CRS names
-  (WKT2's `BOUNDCRS`, WKT1's `PROJ4_GRIDS`, `+geoidgrids`) is not read:
-  `frame` moves NAVD88 heights through GEOID18, where PROJ uses the grid
-  named. Horizontal grid shifts (NTv2, NADCON) and deformation models are not
-  implemented.
+  `frame`; any grid with `VerticalShift`. A geoid model that the CRS names
+  (WKT2's `BOUNDCRS` or `GEOIDMODEL`, WKT1's `PROJ4_GRIDS` or a name such as
+  `NAVD88 height - Geoid12B (metre)`, `+geoidgrids`) is not read: `frame`
+  moves NAVD88 heights through GEOID18, where PROJ uses the model named. PROJ
+  too ignores the grid lists that old GDAL versions wrote by default for
+  EPSG:5703. Horizontal grid shifts (NTv2, NADCON) and deformation models are
+  not implemented.
 - **`frame` takes WGS 84 sources as already in the target's frame**, and
   NAD83(CSRS) as NAD83(2011): they agree to a few centimetres. It refuses
   targets in NAVD88, whose geoid is on NAD83(2011).
