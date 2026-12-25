@@ -57,7 +57,11 @@ var methods = []method{
 		[]paramSpec{pLatNatOrigin, pLonNatOrigin, pScale, pFalseEasting, pFalseNorthing}},
 	{"lcc", "1sp", []int{9801}, []string{"lambert_conic_conformal_1sp", "lambert_conformal_conic_1sp"},
 		[]paramSpec{{"lat_1", 8801, []string{"latitude_of_natural_origin", "latitude_of_origin"}, 'a'}, pLonNatOrigin, {"k_0", 8805, pScale.names, 's'}, pFalseEasting, pFalseNorthing}},
-	{"lcc", "", []int{9802}, []string{"lambert_conic_conformal_2sp", "lambert_conformal_conic_2sp", "lambert_conformal_conic"},
+	{"lcc", "", []int{9802}, []string{"lambert_conic_conformal_2sp", "lambert_conformal_conic_2sp"},
+		[]paramSpec{pLatFalseOrigin, pLonFalseOrigin, pLat1, pLat2, pEastingFalse, pNorthingFalse}},
+	// ESRI's one name for EPSG's 1SP, 2SP and 2SP Michigan methods, the last
+	// being 2SP with a scale factor.
+	{"lcc", "esri", nil, []string{"lambert_conformal_conic"},
 		[]paramSpec{pLatFalseOrigin, pLonFalseOrigin, pLat1, pLat2, pEastingFalse, pNorthingFalse, {"k_0", 8805, pScale.names, 's'}}},
 	{"merc", "", []int{9804}, []string{"mercator_variant_a", "mercator_1sp"},
 		[]paramSpec{pLatNatOrigin, pLonNatOrigin, pScale, pFalseEasting, pFalseNorthing}},
@@ -196,7 +200,7 @@ func projParamsOf(m *method, values []paramValue, angular, linear float64) (stri
 			// PROJ writes missing parameters as 0 (scale factors as 1);
 			// the scale factor ESRI may give LCC is optional.
 			switch {
-			case ps.proj == "k_0" && m.proj == "lcc" && m.aux == "":
+			case ps.proj == "k_0" && m.aux == "esri":
 			case ps.kind == 's':
 				p[ps.proj] = 1
 			default:
@@ -223,7 +227,7 @@ func projParamsOf(m *method, values []paramValue, angular, linear float64) (stri
 			p[ps.proj] = v.value
 		}
 	}
-	if proj == "lcc" && m.aux == "" && !found["lat_2"] {
+	if m.aux == "esri" && !found["lat_2"] {
 		// ESRI's Lambert_Conformal_Conic with one standard parallel is
 		// the 1SP method, its natural origin at the latitude of origin.
 		if found["lat_0"] {
@@ -265,7 +269,7 @@ func projParamsOf(m *method, values []paramValue, angular, linear float64) (stri
 	case "R_A", "R_C":
 		s[m.aux] = "1"
 	}
-	if proj == "lcc" && m.aux == "" {
+	if m.aux == "esri" {
 		if _, ok := p["k_0"]; ok && p["k_0"] == 1 {
 			delete(p, "k_0")
 		}
