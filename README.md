@@ -158,6 +158,11 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   South African Lo grids (ESRI:102470). In a PROJ string the first of `+rf`, `+f`,
   `+es`, `+e` and `+b` given decides the shape and `+R` replaces `+a` and
   the shape, as in PROJ, which checks none of what it does not use.
+- **A scale factor is multiplied by its unit** in WKT2 and PROJJSON, as in
+  PROJ. EPSG gives the 1.000007 of EPSG:6996 and EPSG:6997 (San Francisco
+  CS13) in parts per million, so both put their whole area within 0.2 m of
+  the false origin, in PROJ too. EPSG has deprecated them for EPSG:7131 and
+  EPSG:7132.
 - **Errors** wrap `ErrUnsupported`, `ErrOutsideDomain` (a point a
   projection or grid does not cover), `ErrInvalidProjection`,
   `ErrGridNotFound` and `frame.ErrUnknownFrame`, for `errors.Is`.

@@ -30,6 +30,17 @@
   +a=-6378137` used to mirror every coordinate, and `+k_0=0` to put every
   point at the false origin. `+f=0` is now a sphere beside `+ellps`, as in
   PROJ; it used to be ignored there.
+- A scale factor in WKT2 and PROJJSON is multiplied by its unit, as in PROJ
+  ([#32](https://github.com/solomonsealed/geodesy-go/issues/32)). The unit
+  used to be ignored, so a factor of 999600 parts per million put every point
+  a million times too far from the false origin, without an error. This
+  changes EPSG:6996 and EPSG:6997 (NAD83(2011) / San Francisco CS13,
+  deprecated) read from WKT2 or PROJJSON. EPSG gives their factor of 1.000007
+  in parts per million, and they now put their whole area within 0.2 m of the
+  false origin, as in PROJ. `Inverse` of the coordinates in existing data now
+  fails with `ErrOutsideDomain`, or, within 17 m of the central meridian,
+  gives a wrong position without an error, as in PROJ. The definitions of
+  EPSG:7131 and EPSG:7132, which replace the two, read such data as before.
 
 # v0.1.0
 

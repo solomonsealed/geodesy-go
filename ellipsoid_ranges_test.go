@@ -100,6 +100,7 @@ func TestScaleFactorRange(t *testing.T) {
 		strings.Replace(loWKT1, `["false_northing",0]`, `["false_northing",1000]`, 1),
 		strings.Replace(loWKT1, `["scale_factor",-1]`, `["scale_factor",0]`, 1),
 		strings.Replace(loWKT1, "Transverse_Mercator", "Mercator_1SP", 1),
+		strings.Replace(rangesJSON(wgs84Shape, "0.9996", "1"), `"unit":"unity"`, `"unit":{"type":"ScaleUnit","name":"u","conversion_factor":-1}`, 1),
 	} {
 		c, err := ParseCRS(def)
 		if err != nil {
@@ -187,6 +188,86 @@ func TestNegativeScaleTransverseMercator(t *testing.T) {
 		if err != nil || math.Abs(lon-15.5) > 1e-8 || math.Abs(lat+23) > 1e-8 {
 			t.Errorf("%.60s: Inverse(-51263.0518, 2544411.9083) = %.9f, %.9f, %v, want 15.5, -23", def, lon, lat, err)
 		}
+	}
+}
+
+// EPSG:6996 as projinfo 9.7.1 writes it, without its usage: a scale factor of
+// 1.000007 parts per million, with which PROJ puts the whole area within 0.2 m
+// of the false origin. EPSG has deprecated it for EPSG:7131, whose factor is
+// 1.000007.
+const sanFranciscoWKT2 = `PROJCRS["NAD83(2011) / San Francisco CS13",BASEGEOGCRS["NAD83(2011)",DATUM["NAD83 (National Spatial Reference System 2011)",ELLIPSOID["GRS 1980",6378137,298.257222101,LENGTHUNIT["metre",1]],ANCHOREPOCH[2010]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",6318]],CONVERSION["City and County of San Francisco CS13 (meters)",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",37.75,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",-122.45,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",1.000007,SCALEUNIT["parts per million",1E-06],ID["EPSG",8805]],PARAMETER["False easting",48000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",24000,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["easting (X)",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["northing (Y)",north,ORDER[2],LENGTHUNIT["metre",1]],ID["EPSG",6996]]`
+
+// A scale factor in WKT2 and PROJJSON is multiplied by its unit, as in PROJ:
+// 999600 parts per million are 0.9996, and a unit below 0 turns the sign.
+// The coordinates are PROJ 9.7.1's, and the same with pyproj 3.8.0 on PROJ
+// 9.9.0:
+//
+//	echo "-23 15.5" | cs2cs -f %.4f EPSG:4222 "$definition"
+//	echo "37.76 -122.44" | cs2cs -f %.4f EPSG:6318 EPSG:6996
+func TestScaleFactorUnits(t *testing.T) {
+	wkt := func(value, unit string) string {
+		return strings.Replace(loWKT2, `-1,SCALEUNIT["unity",1]`, value+`,SCALEUNIT["u",`+unit+`]`, 1)
+	}
+	js := func(value, unit string) string {
+		return strings.Replace(loJSON, `-1,"unit":"unity"`, value+`,"unit":{"type":"ScaleUnit","name":"u","conversion_factor":`+unit+`}`, 1)
+	}
+	lambert := strings.NewReplacer("Transverse Mercator", "Lambert Conic Conformal (1SP)",
+		`Latitude of natural origin",0`, `Latitude of natural origin",-30`,
+		`Latitude of natural origin","value":0`, `Latitude of natural origin","value":-30`).Replace
+	for _, c := range []struct {
+		name, def      string
+		lon, lat, x, y float64
+	}{
+		{"WKT2, parts per million", wkt("999600", "1E-06"), 15.5, -23, 51242.5466, -2543394.1435},
+		{"PROJJSON, parts per million", js("999600", "1E-06"), 15.5, -23, 51242.5466, -2543394.1435},
+		{"WKT2, percent", wkt("99.96", "0.01"), 15.5, -23, 51242.5466, -2543394.1435},
+		{"PROJJSON, percent", js("99.96", "0.01"), 15.5, -23, 51242.5466, -2543394.1435},
+		{"WKT2, -1 in units of -1", wkt("-1", "-1"), 15.5, -23, 51263.0518, -2544411.9083},
+		{"PROJJSON, -1 in units of -1", js("-1", "-1"), 15.5, -23, 51263.0518, -2544411.9083},
+		{"WKT2, 1 in units of -1", wkt("1", "-1"), 15.5, -23, -51263.0518, 2544411.9083},
+		{"PROJJSON, 1 in units of -1", js("1", "-1"), 15.5, -23, -51263.0518, 2544411.9083},
+		{"WKT2, Lambert", lambert(wkt("999600", "1E-06")), 15.5, -23, 51615.9738, 776998.7595},
+		{"PROJJSON, Lambert", lambert(js("999600", "1E-06")), 15.5, -23, 51615.9738, 776998.7595},
+		{"EPSG:6996", sanFranciscoWKT2, -122.44, 37.76, 48000.0009, 24000.0011},
+	} {
+		crs, err := ParseCRS(c.def)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		x, y, err := crs.Forward(c.lon, c.lat)
+		if err != nil || math.Abs(x-c.x) > 0.001 || math.Abs(y-c.y) > 0.001 {
+			t.Errorf("%s: Forward(%v, %v) = %.4f, %.4f, %v; PROJ gives %.4f, %.4f", c.name, c.lon, c.lat, x, y, err, c.x, c.y)
+		}
+		if lon, lat, err := crs.Inverse(x, y); err != nil || math.Abs(lon-c.lon) > 1e-8 || math.Abs(lat-c.lat) > 1e-8 {
+			t.Errorf("%s: Inverse(%.4f, %.4f) = %.9f, %.9f, %v, want %v, %v", c.name, x, y, lon, lat, err, c.lon, c.lat)
+		}
+	}
+}
+
+// Existing data in EPSG:6996 hold the coordinates of EPSG:7131, a million
+// times farther from the false origin than the parts per million put them.
+// PROJ 9.7.1 refuses them with EPSG:6996 and reads them with EPSG:7131, whose
+// definition differs in the factor's unit, the conversion's name and the code:
+//
+//	echo "48881.1855 25109.9733" | cs2cs -I -f %.6f EPSG:6318 EPSG:6996
+//	echo "48881.1855 25109.9733" | cs2cs -I -f %.6f EPSG:6318 EPSG:7131
+func TestScaleFactorUnitExistingData(t *testing.T) {
+	const x, y = 48881.1855, 25109.9733
+	crs, err := ParseCRS(sanFranciscoWKT2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lon, lat, err := crs.Inverse(x, y); !errors.Is(err, ErrOutsideDomain) {
+		t.Errorf("EPSG:6996: Inverse(%v, %v) = %v, %v, %v, want ErrOutsideDomain", x, y, lon, lat, err)
+	}
+	crs, err = ParseCRS(strings.NewReplacer(`SCALEUNIT["parts per million",1E-06]`, `SCALEUNIT["unity",1]`,
+		`ID["EPSG",6996]`, `ID["EPSG",7131]`).Replace(sanFranciscoWKT2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lon, lat, err := crs.Inverse(x, y); err != nil || math.Abs(lon+122.44) > 1e-8 || math.Abs(lat-37.76) > 1e-8 {
+		t.Errorf("EPSG:7131: Inverse(%v, %v) = %.9f, %.9f, %v, want -122.44, 37.76", x, y, lon, lat, err)
 	}
 }
 

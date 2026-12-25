@@ -149,7 +149,8 @@ type paramValue struct {
 	name  string  // as written
 	value float64 // in its unit
 	// unit is the size of its unit: radians for angles, metres for
-	// lengths; 0 when unspecified.
+	// lengths, and for a scale factor the number it is multiplied by
+	// (1e-6 for parts per million); 0 when unspecified.
 	unit float64
 }
 
@@ -220,7 +221,10 @@ func projParamsOf(m *method, values []paramValue, angular, linear float64) (stri
 			}
 			p[ps.proj] = v.value * unit
 		default:
-			p[ps.proj] = v.value
+			if unit == 0 {
+				unit = 1
+			}
+			p[ps.proj] = v.value * unit
 		}
 	}
 	if proj == "lcc" && m.aux == "" && !found["lat_2"] {
