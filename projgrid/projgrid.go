@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
+	"regexp"
 	"sync"
 	"time"
 
@@ -62,11 +63,21 @@ func Open(dir string) (*Source, error) {
 // without a CRS gives those of corners, and is read half a cell off: give it
 // its CRS first.
 //
+// The values are those PROJ's vgridshift reads: a pixel times the scale of
+// its band, plus the band's offset, whatever the unit. They come from the
+// first band or, if bands have descriptions, from the last one described as
+// geoid_undulation, vertical_offset, hydroid_height or
+// ellipsoidal_height_offset.
+//
 // The grid must be a north-up grid of longitude and latitude. If its GeoKeys
 // say otherwise, or geotiff-go does not accept them, the error wraps
 // geodesy.ErrUnsupported; without GeoKeys it is taken to be one, as in PROJ.
-// A grid the store does not have wraps geodesy.ErrGridNotFound; an area it
-// does not cover wraps geodesy.ErrOutsideDomain.
+// A file with descriptions but no such band wraps it too, and so does one
+// that holds several grids, or one with a negative y scale, which PROJ and
+// GDAL read differently. So does one with metadata about a band, such as its
+// scale, that geotiff-go cannot read: one byte that is not UTF-8 is enough. A
+// grid the store does not have wraps geodesy.ErrGridNotFound; an area it does
+// not cover wraps geodesy.ErrOutsideDomain.
 func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.VerticalGridOptions) (*geodesy.VerticalGrid, error) {
 	f, err := geotiff.Open(ctx, s.st, name, nil)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -83,6 +94,28 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 	crs := keys.CRS() // the zero CRS without GeoKeys
 	if keys != nil && crs.Model != geokeys.ModelGeographic {
 		return nil, fmt.Errorf("%w: grid %s is not on longitude and latitude", geodesy.ErrUnsupported, name)
+	}
+	// geotiff-go gives no items for metadata that it cannot read. A scale, an
+	// offset or a description in it would be ignored without an error.
+	if t, ok := img.Tag(geotiff.TagGDALMetadata); ok && len(img.MetadataItems()) == 0 && bandItem.MatchString(t.Text()) {
+		return nil, fmt.Errorf("%w: geotiff-go cannot read the metadata of grid %s, which has to be GDAL's XML in UTF-8", geodesy.ErrUnsupported, name)
+	}
+	band, ok := heightBand(img)
+	if !ok {
+		return nil, fmt.Errorf("%w: no band of grid %s is described as heights, such as geoid_undulation", geodesy.ErrUnsupported, name)
+	}
+	// PROJ reads a point from the innermost of a file's grids around it.
+	for _, other := range f.Images()[1:] {
+		if _, ok := other.Transform(); ok {
+			return nil, fmt.Errorf("%w: %s holds several grids", geodesy.ErrUnsupported, name)
+		}
+	}
+	// With a negative y scale, PROJ takes the first row for the southernmost.
+	// Transform, like GDAL, takes it for the northernmost all the same.
+	if t, ok := img.Tag(geotiff.TagModelPixelScale); ok {
+		if size := t.Floats(); len(size) > 1 && size[1] < 0 {
+			return nil, fmt.Errorf("%w: grid %s has a negative y scale", geodesy.ErrUnsupported, name)
+		}
 	}
 	gt, ok := img.Transform()
 	if !ok || gt[2] != 0 || gt[4] != 0 {
@@ -105,7 +138,7 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 		return g.(*geodesy.VerticalGrid), nil
 	}
 	w := geotiff.Window{Col: c0, Row: r0, Width: c1 - c0, Height: r1 - r0}
-	nd, err := img.Read(ctx, w, &geotiff.ReadOptions{Bands: []int{0}})
+	nd, err := img.Read(ctx, w, &geotiff.ReadOptions{Bands: []int{band}})
 	if err != nil {
 		return nil, fmt.Errorf("projgrid: grid %s: %w", name, err)
 	}
@@ -113,14 +146,24 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 	if err != nil {
 		return nil, fmt.Errorf("projgrid: grid %s: %w", name, err)
 	}
+	scale, ok := img.Scale(band)
+	if !ok {
+		scale = 1
+	}
+	offset, _ := img.Offset(band) // 0 if it has none
+	// PROJ compares nodata as a float32, with the pixel and then with the
+	// value, so a pixel whose value is the nodata value has no data either.
 	nodata, hasNodata := img.NoData()
 	values := make([]float32, w.Width*w.Height)
 	for i := range values {
-		v := vals[i]
-		if hasNodata && v == nodata {
-			v = math.NaN()
+		v := float32(vals[i])
+		if !hasNodata || v != float32(nodata) {
+			v = float32(vals[i]*scale + offset)
 		}
-		values[i] = float32(v)
+		if hasNodata && v == float32(nodata) {
+			v = float32(math.NaN())
+		}
+		values[i] = v
 	}
 	g, err := geodesy.NewVerticalGrid(lon0+float64(c0)*dlon, lat0+float64(r0)*dlat, dlon, dlat, w.Width, w.Height, values)
 	if err != nil {
@@ -128,4 +171,27 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 	}
 	actual, _ := s.cache.LoadOrStore(key, g)
 	return actual.(*geodesy.VerticalGrid), nil
+}
+
+// bandItem matches an item of a GDAL_METADATA tag with a value for one band,
+// such as its scale, offset or description.
+var bandItem = regexp.MustCompile(`sample="[^>]*>[^<]`)
+
+// heightBand returns the band of a grid that PROJ's vgridshift reads: the
+// last one described as heights, or the first if no band has a description.
+// It returns false if there are descriptions, but only of other things, such
+// as latitude_offset: PROJ refuses such a grid.
+func heightBand(img *geotiff.Image) (band int, ok bool) {
+	described := false
+	for _, item := range img.MetadataItems() {
+		if item.Name != "DESCRIPTION" || item.Sample < 0 || item.Sample >= img.Bands() {
+			continue
+		}
+		described = true
+		switch item.Value {
+		case "geoid_undulation", "vertical_offset", "hydroid_height", "ellipsoidal_height_offset":
+			band, ok = max(band, item.Sample), true
+		}
+	}
+	return band, ok || !described
 }

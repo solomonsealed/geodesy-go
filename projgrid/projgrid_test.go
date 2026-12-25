@@ -272,3 +272,169 @@ func TestVerticalGridGeoKeys(t *testing.T) {
 		}
 	}
 }
+
+// bands is a cog.Source of bands of int32 or float32 pixels.
+type bands struct {
+	dataType string
+	count    int
+	at       func(band, col, row int) float64
+}
+
+func (bands) Levels() []cog.Size { return []cog.Size{} }
+
+func (s bands) Read(_ context.Context, _ int, w geotiff.Window) (*zarr.NDArray, error) {
+	var b []byte
+	for band := range s.count {
+		for row := w.Row; row < w.Row+w.Height; row++ {
+			for col := w.Col; col < w.Col+w.Width; col++ {
+				v := s.at(band, col, row)
+				if s.dataType == "int32" {
+					b = binary.LittleEndian.AppendUint32(b, uint32(int32(v)))
+				} else {
+					b = binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(v)))
+				}
+			}
+		}
+	}
+	return &zarr.NDArray{Shape: []uint64{uint64(s.count), uint64(w.Height), uint64(w.Width)}, DataType: zarr.MustDataType(s.dataType), Data: b}, nil
+}
+
+// The heights are those PROJ reads, from the band it reads: the pixels times
+// the band's scale plus its offset, whatever its unit. PROJ compares nodata
+// as a float32, with the pixel and with the height. The grids have 8 × 6
+// nodes, 1° apart, the first at 10°E, 50°N, and their heights are their
+// columns. nodata.tif and nodata-scale.tif have no data at 12°E, 47°N, and
+// nodata-height.tif none along 12°E, where the height is the nodata value.
+// The values are what PROJ 9.7.1 gives at 12.25°E, 47.25°N:
+//
+//	echo "12.25 47.25 0" | cct -d 9 +proj=vgridshift +grids=./scale.tif +multiplier=1
+//
+// It refuses no-heights.tif, whose bands hold no heights. It gives 2.25 for
+// latin1.tif too, but the unit there is not UTF-8, so geotiff-go cannot read
+// the metadata, and projgrid refuses the grid rather than give 2250. The only
+// item in the metadata of empty-item.tif has no value, so nothing is lost.
+func TestVerticalGridValues(t *testing.T) {
+	number := func(v float64) *float64 { return &v }
+	thousands := func(_, col, _ int) float64 { return 1000 * float64(col) }
+	hole := func(nodata, factor float64) func(band, col, row int) float64 {
+		return func(_, col, row int) float64 {
+			if col == 2 && row == 3 {
+				return nodata
+			}
+			return factor * float64(col)
+		}
+	}
+	dir := t.TempDir()
+	src := New(zarr.NewLocalStoreReadOnly(dir))
+	for _, tc := range []struct {
+		name     string
+		dataType string
+		nodata   any
+		bands    []cog.BandInfo
+		at       func(band, col, row int) float64
+		want     float64
+		err      error
+	}{
+		{"scale.tif", "int32", nil, []cog.BandInfo{{Scale: number(0.001)}}, thousands, 2.25, nil},
+		{"offset.tif", "int32", nil, []cog.BandInfo{{Scale: number(0.01), Offset: number(5), Unit: "foot"}},
+			func(_, col, _ int) float64 { return 100 * float64(col-5) }, 2.25, nil},
+		{"nodata.tif", "float32", -88.8888, nil, hole(-88.8888, 1), 2.571428571, nil},
+		{"nodata-scale.tif", "int32", 9999000, []cog.BandInfo{{Scale: number(0.001)}}, hole(9999000, 1000), 2.571428571, nil},
+		{"nodata-height.tif", "int32", 2, []cog.BandInfo{{Scale: number(0.001)}}, thousands, 3, nil},
+		{"third-band.tif", "int32", nil,
+			[]cog.BandInfo{{Description: "latitude_offset"}, {Description: "longitude_offset"}, {Description: "ellipsoidal_height_offset", Scale: number(0.001)}},
+			func(band, col, _ int) float64 { return 1000 * float64(100*(2-band)+col) }, 2.25, nil},
+		{"last-band.tif", "float32", nil, []cog.BandInfo{{Description: "hydroid_height"}, {Description: "vertical_offset"}},
+			func(band, col, _ int) float64 { return float64(100*(1-band) + col) }, 2.25, nil},
+		{"first-band.tif", "float32", nil, []cog.BandInfo{{Description: "geoid_undulation"}, {Description: "uncertainty"}},
+			func(band, col, _ int) float64 { return float64(100*band + col) }, 2.25, nil},
+		{"no-heights.tif", "float32", nil, []cog.BandInfo{{Description: "latitude_offset"}, {Description: "longitude_offset"}},
+			func(_, col, _ int) float64 { return float64(col) }, 0, geodesy.ErrUnsupported},
+		{"second-band.tif", "float32", -88.8888,
+			[]cog.BandInfo{{Description: "geoid_undulation", Offset: number(1)}, {Description: "hydroid_height", Scale: number(0.5)}},
+			hole(-88.8888, 2), 2.571428571, nil},
+		{"latin1.tif", "int32", nil, []cog.BandInfo{{Scale: number(0.001), Unit: "m\xe8tre"}}, thousands, 0, geodesy.ErrUnsupported},
+		{"empty-item.tif", "float32", nil, []cog.BandInfo{{Metadata: map[string]string{"SOURCE": ""}}},
+			func(_, col, _ int) float64 { return float64(col) }, 2.25, nil},
+	} {
+		f, err := os.Create(filepath.Join(dir, tc.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := cog.Spec{Width: 8, Height: 6, Bands: max(1, len(tc.bands)), DataType: tc.dataType, EPSG: 4326, NoData: tc.nodata,
+			Transform: [6]float64{9.5, 1, 0, 50.5, 0, -1}, PixelIsPoint: true, BandInfo: tc.bands, Overviews: cog.Overviews{Mode: cog.OverviewsNone}}
+		if err := cog.Write(context.Background(), cog.NewFileOutput(f), spec, bands{tc.dataType, spec.Bands, tc.at}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		g, err := src.VerticalGrid(context.Background(), tc.name, nil)
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s: error %v, want %v", tc.name, err, tc.err)
+		}
+		if err != nil || tc.err != nil {
+			continue
+		}
+		if v, err := g.Value(12.25, 47.25); err != nil || math.Abs(v-tc.want) > 1e-9 {
+			t.Errorf("%s: %v, %v at 12.25°E, 47.25°N, PROJ %v", tc.name, v, err, tc.want)
+		}
+	}
+}
+
+// With a negative y scale, PROJ takes the first row of a grid for the
+// southernmost, and GDAL and geotiff-go for the northernmost. In a file of
+// several grids, PROJ reads a point from the innermost one around it. Neither
+// is read. A further image without coordinates is no grid, to PROJ either, and
+// neither is an overview. The metadata of overviews.tif is not UTF-8, but says
+// nothing about its band, so the grid is read.
+func TestVerticalGridLayouts(t *testing.T) {
+	dir := t.TempDir()
+	src := New(zarr.NewLocalStoreReadOnly(dir))
+	path := filepath.Join(dir, "point.tif")
+	writeGeoKeys(t, path, []uint16{1024, 0, 1, 2, 1025, 0, 1, 2, 2048, 0, 1, 4326})
+	point, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	negative := slices.Clone(point)
+	negative[23] ^= 0x80 // the sign of the y scale
+	// Its image twice: the file ends with the IFD, and the IFD with the
+	// offset of the next.
+	size := len(point)
+	two := append(slices.Clone(point), point[binary.LittleEndian.Uint32(point[4:]):]...)
+	binary.LittleEndian.PutUint32(two[size-4:], uint32(size))
+	unplaced := slices.Clone(two)
+	binary.LittleEndian.PutUint16(unplaced[size+2+10*12:], 33551) // for the second's ModelPixelScale
+	var overviews cog.Buffer
+	spec := cog.Spec{Width: 64, Height: 48, Bands: 1, DataType: "float32", BlockSize: 16, Overviews: cog.Overviews{Resampling: cog.Nearest},
+		EPSG: 4326, PixelIsPoint: true, Transform: [6]float64{9.5, 1, 0, 50.5, 0, -1}, Metadata: map[string]string{"AREA": "Qu\xe9bec"}}
+	column := func(_, col, _ int) float64 { return float64(col) }
+	if err := cog.Write(context.Background(), &overviews, spec, bands{"float32", 1, column}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		file []byte
+		err  error
+	}{
+		{"negative-y.tif", negative, geodesy.ErrUnsupported},
+		{"two-grids.tif", two, geodesy.ErrUnsupported},
+		{"unplaced.tif", unplaced, nil},
+		{"overviews.tif", overviews.Bytes(), nil},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, tc.name), tc.file, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		g, err := src.VerticalGrid(context.Background(), tc.name, nil)
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s: error %v, want %v", tc.name, err, tc.err)
+		}
+		if err != nil || tc.err != nil {
+			continue
+		}
+		if v, err := g.Value(12, 47); err != nil || math.Abs(v-2) > 1e-9 {
+			t.Errorf("%s: %v, %v at 12°E, 47°N, PROJ 2", tc.name, v, err)
+		}
+	}
+}
