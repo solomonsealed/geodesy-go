@@ -21,9 +21,12 @@
   semi-major axis or radius that is not positive, an inverse flattening of
   1 or less (WKT's and PROJJSON's 0 is still a sphere), a flattening below
   0 or from 1, a semi-minor axis of 0 or less or above the semi-major one,
-  and a WKT or PROJJSON unit of 0 are errors. A scale factor that is not
-  positive reads, and its transformations fail with `ErrInvalidProjection`,
-  also where the projection sets its own, as UTM does. `+proj=merc
+  and a WKT or PROJJSON unit of 0 that the horizontal coordinates depend on
+  are errors. A scale factor that is not positive reads, and its
+  transformations fail with `ErrInvalidProjection`, also where the
+  projection sets its own, as UTM does. Only a WKT or PROJJSON Transverse
+  Mercator with a negative factor and no false easting or northing still
+  projects, as in PROJ (ESRI:102470, a South African Lo grid). `+proj=merc
   +a=-6378137` used to mirror every coordinate, and `+k_0=0` to put every
   point at the false origin. `+f=0` is now a sphere beside `+ellps`, as in
   PROJ; it used to be ignored there.

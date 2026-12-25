@@ -74,7 +74,10 @@ func TestEllipsoidRanges(t *testing.T) {
 // parameters do, and transforms nothing: PROJ's "Invalid value for k/k_0:
 // it should be > 0". PROJ checks it as given, so also where the projection
 // sets its own (utm, ups, webmerc, merc with +lat_ts) or takes none (laea,
-// longlat, ob_tran), and +k_0 is read before +k.
+// longlat, ob_tran), and +k_0 is read before +k. A Transverse Mercator with
+// a negative factor in WKT and PROJJSON is the exception, but only where the
+// false easting and northing are 0 (TestNegativeScaleTransverseMercator);
+// here the false easting is 500000.
 func TestScaleFactorRange(t *testing.T) {
 	for _, def := range []string{
 		"+proj=tmerc +ellps=WGS84 +k_0=0",
@@ -94,6 +97,9 @@ func TestScaleFactorRange(t *testing.T) {
 		rangesWKT("298.257223563", "-1", "1"),
 		rangesJSON(wgs84Shape, "0", "1"),
 		rangesJSON(wgs84Shape, "-1", "1"),
+		strings.Replace(loWKT1, `["false_northing",0]`, `["false_northing",1000]`, 1),
+		strings.Replace(loWKT1, `["scale_factor",-1]`, `["scale_factor",0]`, 1),
+		strings.Replace(loWKT1, "Transverse_Mercator", "Mercator_1SP", 1),
 	} {
 		c, err := ParseCRS(def)
 		if err != nil {
@@ -150,6 +156,103 @@ func TestEllipsoidPrecedence(t *testing.T) {
 		x, y, err := crs.Forward(10, 45)
 		if err != nil || math.Abs(x-c.x) > 0.001 || math.Abs(y-c.y) > 0.001 {
 			t.Errorf("%.60s: Forward(10, 45) = %.3f, %.3f, %v; PROJ gives %.3f, %.3f", c.def, x, y, err, c.x, c.y)
+		}
+	}
+}
+
+// ESRI:102470 (Cape_Lo15) as WKT1, WKT2 and PROJJSON, without its ids: a
+// South African Lo grid, whose coordinates grow to the west and the south.
+const (
+	loWKT1 = `PROJCS["Cape_Lo15",GEOGCS["Cape",DATUM["Cape",SPHEROID["Clarke 1880 (Arc)",6378249.145,293.4663077]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",15],PARAMETER["scale_factor",-1],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1],AXIS["Easting",EAST],AXIS["Northing",NORTH]]`
+	loWKT2 = `PROJCRS["Cape_Lo15",BASEGEOGCRS["Cape",DATUM["Cape",ELLIPSOID["Clarke 1880 (Arc)",6378249.145,293.4663077,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]]],CONVERSION["Cape_Lo15",METHOD["Transverse Mercator"],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433]],PARAMETER["Longitude of natural origin",15,ANGLEUNIT["degree",0.0174532925199433]],PARAMETER["Scale factor at natural origin",-1,SCALEUNIT["unity",1]],PARAMETER["False easting",0,LENGTHUNIT["metre",1]],PARAMETER["False northing",0,LENGTHUNIT["metre",1]]],CS[Cartesian,2],AXIS["(E)",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["(N)",north,ORDER[2],LENGTHUNIT["metre",1]]]`
+	loJSON = `{"type":"ProjectedCRS","name":"Cape_Lo15","base_crs":{"type":"GeographicCRS","name":"Cape","datum":{"type":"GeodeticReferenceFrame","name":"Cape","ellipsoid":{"name":"Clarke 1880 (Arc)","semi_major_axis":6378249.145,"inverse_flattening":293.4663077}},"coordinate_system":{"subtype":"ellipsoidal","axis":[{"name":"Geodetic latitude","abbreviation":"Lat","direction":"north","unit":"degree"},{"name":"Geodetic longitude","abbreviation":"Lon","direction":"east","unit":"degree"}]}},"conversion":{"name":"Cape_Lo15","method":{"name":"Transverse Mercator"},"parameters":[{"name":"Latitude of natural origin","value":0,"unit":"degree"},{"name":"Longitude of natural origin","value":15,"unit":"degree"},{"name":"Scale factor at natural origin","value":-1,"unit":"unity"},{"name":"False easting","value":0,"unit":"metre"},{"name":"False northing","value":0,"unit":"metre"}]},"coordinate_system":{"subtype":"Cartesian","axis":[{"name":"Easting","abbreviation":"E","direction":"east","unit":"metre"},{"name":"Northing","abbreviation":"N","direction":"north","unit":"metre"}]}}`
+)
+
+// PROJ projects a Transverse Mercator with a negative scale factor from WKT
+// and PROJJSON if its false easting and northing are 0: the 20 South African
+// Lo grids ESRI:102470 to 102489. The coordinates are PROJ 9.7.1's (cs2cs
+// EPSG:4222 ESRI:102470), and the same with pyproj 3.8.0 on PROJ 9.9.0.
+func TestNegativeScaleTransverseMercator(t *testing.T) {
+	for _, def := range []string{loWKT1, loWKT2, loJSON} {
+		c, err := ParseCRS(def)
+		if err != nil {
+			t.Errorf("%.60s: %v", def, err)
+			continue
+		}
+		x, y, err := c.Forward(15.5, -23)
+		if err != nil || math.Abs(x+51263.0518) > 0.001 || math.Abs(y-2544411.9083) > 0.001 {
+			t.Errorf("%.60s: Forward(15.5, -23) = %.4f, %.4f, %v; PROJ gives -51263.0518, 2544411.9083", def, x, y, err)
+		}
+		lon, lat, err := c.Inverse(-51263.0518, 2544411.9083)
+		if err != nil || math.Abs(lon-15.5) > 1e-8 || math.Abs(lat+23) > 1e-8 {
+			t.Errorf("%.60s: Inverse(-51263.0518, 2544411.9083) = %.9f, %.9f, %v, want 15.5, -23", def, lon, lat, err)
+		}
+	}
+}
+
+// A unit of 0 is refused where the horizontal coordinates depend on it: PROJ
+// 9.9.0 refuses it or builds no transformation. Where they do not, PROJ
+// projects, and the CRS reads: in a vertical CRS, in a bound CRS's
+// transformation, beside an EXTENSION["PROJ4"], and on a parameter of 0. On
+// any other parameter PROJ takes the value as 0, which geodesy refuses.
+func TestZeroUnits(t *testing.T) {
+	sub := func(def string, oldnew ...string) string {
+		for i := 0; i < len(oldnew); i += 2 {
+			if !strings.Contains(def, oldnew[i]) {
+				t.Fatalf("%.60s: no %s", def, oldnew[i])
+			}
+		}
+		return strings.NewReplacer(oldnew...).Replace(def)
+	}
+	const (
+		metre0  = `,LENGTHUNIT["metre",0]`
+		degree0 = `,ANGLEUNIT["degree",0]`
+		vert0   = `VERT_CS["h",VERT_DATUM["d",2005],UNIT["metre",0],AXIS["Up",UP]]`
+		json0   = `"unit":{"type":"Unit","name":"u","conversion_factor":0}`
+		vertJS0 = `{"type":"VerticalCRS","name":"h","datum":{"type":"VerticalReferenceFrame","name":"d"},"coordinate_system":{"subtype":"vertical","axis":[{"name":"Up","abbreviation":"H","direction":"up",` + json0 + `}]}}`
+		greenw  = `PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]]`
+		lat0    = `origin",0,ANGLEUNIT["degree",0.0174532925199433]`
+		lon15   = `origin",15,ANGLEUNIT["degree",0.0174532925199433]`
+		fe0     = `easting",0,LENGTHUNIT["metre",1]`
+		axis1   = `ORDER[1],LENGTHUNIT["metre",1]`
+	)
+	for _, def := range []string{
+		`COMPD_CS["c",` + loWKT1 + `,` + vert0 + `]`,
+		loWKT1 + `,VERTCS["h",VDATUM["d"],PARAMETER["Vertical_Shift",0],PARAMETER["Direction",1],UNIT["Meter",0]]`,
+		sub(loWKT1, `UNIT["metre",1],AXIS["Easting",EAST],AXIS["Northing",NORTH]`, `UNIT["unknown",0],EXTENSION["PROJ4","+proj=tmerc +lon_0=15 +a=6378249.145 +rf=293.4663077 +units=m +no_defs"]`),
+		`BOUNDCRS[SOURCECRS[` + loWKT2 + `],TARGETCRS[GEOGCRS["WGS 84",DATUM["World Geodetic System 1984",ELLIPSOID["WGS 84",6378137,298.257223563]],CS[ellipsoidal,2],AXIS["lat",north],AXIS["lon",east],ANGLEUNIT["degree",0.0174532925199433]]],ABRIDGEDTRANSFORMATION["t",METHOD["Geocentric translations (geog2D domain)"],PARAMETER["X-axis translation",0` + metre0 + `]]]`,
+		sub(loWKT2, fe0, `easting",0`+metre0),
+		sub(loWKT2, lat0, `origin",0`+degree0),
+		sub(loJSON, `"False easting","value":0,"unit":"metre"`, `"False easting","value":0,`+json0),
+		`{"type":"CompoundCRS","name":"c","components":[` + loJSON + `,` + vertJS0 + `]}`,
+	} {
+		c, err := ParseCRS(def)
+		if err != nil {
+			t.Errorf("%.60s: %v", def, err)
+			continue
+		}
+		// The EXTENSION's scale factor is 1, so its signs are the opposite.
+		x, y, err := c.Forward(15.5, -23)
+		if err != nil || math.Abs(math.Abs(x)-51263.0518) > 0.001 || math.Abs(math.Abs(y)-2544411.9083) > 0.001 || c.VerticalUnits() != 0 {
+			t.Errorf("%.60s: Forward(15.5, -23) = %.4f, %.4f, %v, VerticalUnits() = %v", def, x, y, err, c.VerticalUnits())
+		}
+	}
+	const wkt, js = "invalid WKT unit ", "invalid PROJJSON unit "
+	for _, c := range []struct{ def, want string }{
+		{sub(loWKT1, `UNIT["metre",1]`, `UNIT["metre",0]`), wkt},
+		{sub(loWKT1, `UNIT["degree",0.0174532925199433]`, `UNIT["degree",0]`), wkt},
+		{sub(loWKT2, axis1, "ORDER[1]"+metre0), wkt},
+		{sub(loWKT2, greenw, `PRIMEM["Greenwich",0`+degree0+`]`), wkt},
+		{sub(loWKT2, greenw, greenw+degree0), wkt},
+		{sub(loWKT2, `SCALEUNIT["unity",1]`, `SCALEUNIT["unity",0]`), wkt},
+		{sub(loWKT2, lon15, `origin",15`+degree0), wkt},
+		{sub(loWKT2, `293.4663077,LENGTHUNIT["metre",1]`, `293.4663077`+metre0), "invalid WKT ellipsoid"},
+		{`GEOGCRS["r",BASEGEOGCRS["x",DATUM["d",ELLIPSOID["s",6378137,298.257223563]]],DERIVINGCONVERSION["c",METHOD["Pole rotation (netCDF CF convention)"],PARAMETER["Grid north pole latitude (netCDF CF convention)",40]],CS[ellipsoidal,2],AXIS["lon",east],AXIS["lat",north]` + degree0 + `]`, wkt},
+		{sub(loJSON, `"value":15,"unit":"degree"`, `"value":15,`+json0), js},
+		{sub(loJSON, `"direction":"east","unit":"metre"`, `"direction":"east",`+json0), js},
+	} {
+		if _, err := ParseCRS(c.def); err == nil || errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%.60s: %v, want an error with %q that is not ErrUnsupported", c.def, err, c.want)
 		}
 	}
 }
