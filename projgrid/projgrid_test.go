@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	geodesy "github.com/solomonsealed/geodesy-go"
@@ -176,5 +177,98 @@ func TestVerticalGridErrors(t *testing.T) {
 	// between those.
 	if v, err := g.Value(-122.3346+dlon, 47.6175); err != nil || math.IsNaN(v) {
 		t.Errorf("a cell with two nodes without data: %v, %v", v, err)
+	}
+}
+
+// writeGeoKeys writes a grid of 8 × 6 nodes, 1° apart, each holding its
+// column. The first pixel's coordinates in the file are 10°E, 50°N. keys are
+// the GeoKeys, which can refer to seven doubles; if it is nil the file has
+// none. It writes keys that cog.Write does not.
+func writeGeoKeys(t *testing.T, path string, keys []uint16) {
+	t.Helper()
+	const width, height, doubles, pixels, directory = 8, 6, 8, 136, 328
+	type entry struct {
+		Tag, Type    uint16
+		Count, Value uint32
+	}
+	ifd := []entry{
+		{256, 3, 1, width}, {257, 3, 1, height}, {258, 3, 1, 32}, {259, 3, 1, 1}, {262, 3, 1, 1},
+		{273, 4, 1, pixels}, {277, 3, 1, 1}, {278, 3, 1, height}, {279, 4, 1, 4 * width * height},
+		{339, 3, 1, 3}, {33550, 12, 3, doubles}, {33922, 12, 6, doubles + 24},
+	}
+	var dir []uint16
+	if keys != nil {
+		dir = append([]uint16{1, 1, 0, uint16(len(keys) / 4)}, keys...)
+		ifd = append(ifd, entry{34735, 3, uint32(len(dir)), directory}, entry{34736, 12, 7, doubles + 72})
+	}
+	values := make([]float32, width*height)
+	for i := range values {
+		values[i] = float32(i % width)
+	}
+	var b bytes.Buffer
+	for _, v := range []any{
+		[]byte("II*\x00"), uint32(directory + 2*len(dir)),
+		[16]float64{1, 1, 0 /* the scale */, 0, 0, 0, 10, 50, 0 /* the tiepoint */}, // and the seven
+		values, dir, uint16(len(ifd)), ifd, uint32(0),
+	} {
+		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// PROJ takes a file's coordinates for those of pixels' centres unless its
+// GeoKeys say PixelIsArea, and a file without GeoKeys to be on longitude and
+// latitude. The values are what PROJ 9.7.1 gives at 12°E, 47°N:
+//
+//	echo "12 47 0" | cct -d 9 +proj=vgridshift +grids=./point.tif +multiplier=1
+//
+// geotiff-go does not accept GeoKeys that share more than a few values, or
+// that refer to values the file does not have. Such a grid is refused, as it
+// could be on other coordinates. PROJ gives 2 for the two of them at points.
+func TestVerticalGridGeoKeys(t *testing.T) {
+	var (
+		geographic = []uint16{1024, 0, 1, 2}
+		projected  = []uint16{1024, 0, 1, 1}
+		area       = []uint16{1025, 0, 1, 1}
+		point      = []uint16{1025, 0, 1, 2}
+		other      = []uint16{1025, 0, 1, 0}
+		wgs84      = []uint16{2048, 0, 1, 4326}
+		shared     = []uint16{2057, 34736, 7, 0, 2062, 34736, 7, 0} // two keys with the same seven doubles
+		outside    = []uint16{2057, 34736, 1, 99}
+		utm        = []uint16{3072, 0, 1, 32633}
+	)
+	dir := t.TempDir()
+	src := New(zarr.NewLocalStoreReadOnly(dir))
+	for _, tc := range []struct {
+		name string
+		keys []uint16
+		want float64
+		err  error
+	}{
+		{"point.tif", slices.Concat(geographic, point, wgs84), 2, nil},
+		{"area.tif", slices.Concat(geographic, area, wgs84), 1.5, nil},
+		{"other-raster-type.tif", slices.Concat(geographic, other, wgs84), 2, nil},
+		{"no-raster-type.tif", slices.Concat(geographic, wgs84), 2, nil},
+		{"no-geokeys.tif", nil, 2, nil},
+		{"point-shared.tif", slices.Concat(geographic, point, wgs84, shared), 0, geodesy.ErrUnsupported},
+		{"point-outside.tif", slices.Concat(geographic, point, wgs84, outside), 0, geodesy.ErrUnsupported},
+		{"utm.tif", slices.Concat(projected, point, utm), 0, geodesy.ErrUnsupported},
+		{"utm-shared.tif", slices.Concat(projected, point, shared, utm), 0, geodesy.ErrUnsupported},
+	} {
+		writeGeoKeys(t, filepath.Join(dir, tc.name), tc.keys)
+		g, err := src.VerticalGrid(context.Background(), tc.name, nil)
+		if !errors.Is(err, tc.err) {
+			t.Errorf("%s: error %v, want %v", tc.name, err, tc.err)
+		}
+		if err != nil || tc.err != nil {
+			continue
+		}
+		if v, err := g.Value(12, 47); err != nil || math.Abs(v-tc.want) > 1e-9 {
+			t.Errorf("%s: %v, %v at 12°E, 47°N, PROJ %v", tc.name, v, err, tc.want)
+		}
 	}
 }

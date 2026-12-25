@@ -2,6 +2,17 @@
 
 ## Fixes
 
+- `projgrid` requires geotiff-go v0.1.3, in which a small crafted file no
+  longer takes gigabytes of memory
+  ([GHSA-79jr-cr6c-g865](https://github.com/solomonsealed/geotiff-go/security/advisories/GHSA-79jr-cr6c-g865)),
+  and reads a grid without GeoKeys, or whose GeoKeys say neither PixelIsPoint
+  nor PixelIsArea, where PROJ reads it
+  ([#42](https://github.com/solomonsealed/geodesy-go/issues/42)). It used to
+  read such a grid half a cell south-east of there, without an error. A grid
+  whose GeoKeys geotiff-go does not accept is now refused with
+  `ErrUnsupported`. v0.1.3 does not accept keys that share more than a few
+  values, also in some harmless files; a copy of such a file that GDAL writes
+  opens. The grids on PROJ's CDN read as before.
 - A code that `RegisterCRS` maps to itself, or to a code that leads back to
   it, is an error where it is resolved
   ([#26](https://github.com/solomonsealed/geodesy-go/issues/26)).
