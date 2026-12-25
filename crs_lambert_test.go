@@ -63,6 +63,9 @@ func TestLambertScaleFactor(t *testing.T) {
 		if x, y, err := crs.Forward(-96, 39); !errors.Is(err, ErrInvalidProjection) {
 			t.Errorf("%s, no parallel: Forward(-96, 39) = %.3f, %.3f, %v, want ErrInvalidProjection", f.name, x, y, err)
 		}
+		if lon, lat, err := crs.Inverse(500000, 100000); !errors.Is(err, ErrInvalidProjection) {
+			t.Errorf("%s, no parallel: Inverse(500000, 100000) = %.9f, %.9f, %v, want ErrInvalidProjection", f.name, lon, lat, err)
+		}
 	}
 	for _, r := range rows {
 		crs, err := ParseCRS(r.def)
