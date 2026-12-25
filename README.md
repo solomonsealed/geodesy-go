@@ -145,9 +145,10 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   enter the CRS: an ellipsoid, prime meridian, unit, parameter or id. The
   error names it. PROJ refuses any document with one.
 - **Lambert Conformal Conic (2SP) has no scale factor**, as in PROJ: one
-  given with it in WKT or PROJJSON is ignored, and a standard parallel that is
-  not given is 0. ESRI's `Lambert_Conformal_Conic` is a method of its own. Its
-  scale factor applies, and with one standard parallel it is 1SP.
+  given with it in WKT or PROJJSON is ignored, whatever its value, and a
+  standard parallel that is not given is 0. ESRI's `Lambert_Conformal_Conic`
+  is a method of its own. Its scale factor applies, and with one standard
+  parallel it is 1SP.
 - **An ellipsoid PROJ does not project with is refused**, by the three
   parsers: a semi-major axis or radius that is not positive, or a
   flattening that is not from 0 to below 1 (an inverse flattening of 1 or
