@@ -586,6 +586,12 @@ const maxNesting = 64
 // or a PROJ string. It refuses WKT or PROJJSON nested deeper than 64
 // levels.
 func ParseCRS(def string) (*CRS, error) {
+	return parseCRS(def, nil)
+}
+
+// parseCRS parses the definition that the last code of via was registered
+// as (see crsFromCode).
+func parseCRS(def string, via []string) (*CRS, error) {
 	s := strings.TrimSpace(def)
 	switch {
 	case s == "":
@@ -595,7 +601,7 @@ func ParseCRS(def string) (*CRS, error) {
 	case strings.HasPrefix(s, "+") || strings.HasPrefix(s, "proj="):
 		return ParseProjString(s)
 	case isCode(s):
-		return CRSFromCode(s)
+		return crsFromCode(s, via)
 	}
 	return ParseWKT(s)
 }

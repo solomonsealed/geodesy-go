@@ -2,6 +2,11 @@
 
 ## Fixes
 
+- A code that `RegisterCRS` maps to itself, or to a code that leads back to
+  it, is an error where it is resolved
+  ([#26](https://github.com/solomonsealed/geodesy-go/issues/26)).
+  `ParseCRS` and `CRSFromCode` used to end the process with a stack
+  overflow.
 - PROJJSON with a bare `NaN`, `Infinity` or `-Infinity` parses
   ([#19](https://github.com/solomonsealed/geodesy-go/issues/19)). A number
   that is not finite, one of those or one beyond float64 such as `1e400`,
