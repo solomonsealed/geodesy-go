@@ -1,7 +1,6 @@
 package geodesy
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -46,7 +45,7 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 		return CRSFromPROJJSON(src)
 	case "CompoundCRS":
 		comps, _ := m["components"].([]any)
-		var invalid error // the first component's that is not ErrUnsupported
+		var failed componentErrors
 		for _, c := range comps {
 			cm, ok := c.(map[string]any)
 			if !ok {
@@ -54,9 +53,7 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 			}
 			crs, err := CRSFromPROJJSON(cm)
 			if err != nil {
-				if invalid == nil && !errors.Is(err, ErrUnsupported) {
-					invalid = err
-				}
+				failed.add(err)
 				continue
 			}
 			for _, v := range comps {
@@ -68,10 +65,7 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 			}
 			return crs, nil
 		}
-		if invalid != nil {
-			return nil, invalid
-		}
-		return nil, fmt.Errorf("%w: compound CRS without a horizontal CRS", ErrUnsupported)
+		return nil, failed.err()
 	case "GeographicCRS", "GeodeticCRS":
 		if cs, ok := m["coordinate_system"].(map[string]any); ok {
 			if sub, _ := cs["subtype"].(string); sub != "" && sub != "ellipsoidal" {
@@ -185,7 +179,7 @@ func CRSFromPROJJSON(m map[string]any) (*CRS, error) {
 		}
 		return projjsonNamed(c, m)
 	}
-	return nil, fmt.Errorf("%w: PROJJSON %q", ErrUnsupported, typ)
+	return nil, otherKind(fmt.Sprintf("PROJJSON %q", typ))
 }
 
 func projjsonNamed(c *CRS, m map[string]any) (*CRS, error) {
