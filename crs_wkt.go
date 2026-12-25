@@ -1,6 +1,7 @@
 package geodesy
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -239,19 +240,24 @@ func crsFromWKT(n *wktNode) (*CRS, error) {
 		}
 		return crsFromWKT(src.children[0].node)
 	case "COMPOUNDCRS", "COMPD_CS":
+		var failed componentErrors
 		for _, c := range n.children {
-			if c.node != nil {
-				if crs, err := crsFromWKT(c.node); err == nil {
-					for _, v := range n.children {
-						if v.node != nil && crs.VerticalDatum == "" && crs.vunit == 0 {
-							crs.VerticalDatum, crs.vunit = wktVertical(v.node)
-						}
-					}
-					return crs, nil
+			if c.node == nil {
+				continue
+			}
+			crs, err := crsFromWKT(c.node)
+			if err != nil {
+				failed.add(err)
+				continue
+			}
+			for _, v := range n.children {
+				if v.node != nil && crs.VerticalDatum == "" && crs.vunit == 0 {
+					crs.VerticalDatum, crs.vunit = wktVertical(v.node)
 				}
 			}
+			return crs, nil
 		}
-		return nil, fmt.Errorf("%w: compound CRS without a horizontal CRS", ErrUnsupported)
+		return nil, failed.err()
 	case "PROJCS":
 		return projcsWKT1(n)
 	case "GEOGCS":
@@ -261,7 +267,45 @@ func crsFromWKT(n *wktNode) (*CRS, error) {
 	case "GEOGCRS", "GEOGRAPHICCRS", "GEODCRS", "GEODETICCRS":
 		return geogcrsWKT2(n)
 	}
-	return nil, fmt.Errorf("%w: WKT %s", ErrUnsupported, n.key)
+	return nil, otherKind("WKT " + n.key)
+}
+
+// otherKind is the error for a WKT node or a PROJJSON type that is not a
+// kind of horizontal CRS this package reads: a vertical CRS, say. It is
+// ErrUnsupported.
+type otherKind string
+
+func (e otherKind) Error() string { return ErrUnsupported.Error() + ": " + string(e) }
+func (e otherKind) Unwrap() error { return ErrUnsupported }
+
+// componentErrors keeps the errors of a compound CRS's components that say
+// why it has no horizontal CRS: the first that is not ErrUnsupported, and
+// the first ErrUnsupported of a horizontal CRS, which names what this
+// package does not implement. A component of another kind says nothing.
+type componentErrors struct{ invalid, unsupported error }
+
+func (e *componentErrors) add(err error) {
+	var other otherKind
+	switch {
+	case !errors.Is(err, ErrUnsupported):
+		if e.invalid == nil {
+			e.invalid = err
+		}
+	case e.unsupported == nil && !errors.As(err, &other):
+		e.unsupported = err
+	}
+}
+
+// err is the error of a compound CRS none of whose components reads: an
+// invalid horizontal CRS's before an unsupported one's.
+func (e *componentErrors) err() error {
+	switch {
+	case e.invalid != nil:
+		return e.invalid
+	case e.unsupported != nil:
+		return e.unsupported
+	}
+	return otherKind("compound CRS without a horizontal CRS")
 }
 
 // wktCode returns the AUTHORITY or ID of a CRS node ("EPSG:4326").
