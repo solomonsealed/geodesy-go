@@ -56,9 +56,14 @@ func Open(dir string) (*Source, error) {
 // VerticalGrid reads the nodes of the named grid ("us_noaa_g2018u0.tif")
 // that points within opts interpolate between, or the whole grid if opts
 // is nil. The nodes are the centres of the GeoTIFF's pixels, as PROJ takes
-// them, and pixels equal to its nodata value are nodes without data. The
-// grid must be a north-up grid of longitude and latitude. If its GeoKeys say
-// otherwise, or geotiff-go does not accept them, the error wraps
+// them, and pixels equal to its nodata value are nodes without data. A file
+// that says neither PixelIsPoint nor PixelIsArea is taken to give the
+// coordinates of centres, as in PROJ. One that GDAL or geotiff-go wrote
+// without a CRS gives those of corners, and is read half a cell off: give it
+// its CRS first.
+//
+// The grid must be a north-up grid of longitude and latitude. If its GeoKeys
+// say otherwise, or geotiff-go does not accept them, the error wraps
 // geodesy.ErrUnsupported; without GeoKeys it is taken to be one, as in PROJ.
 // A grid the store does not have wraps geodesy.ErrGridNotFound; an area it
 // does not cover wraps geodesy.ErrOutsideDomain.
