@@ -226,7 +226,7 @@ Two live comparisons are opt-in:
 
 ## Releases and issues
 
-The latest release is v0.1.0: see [RELEASE_NOTES.md](RELEASE_NOTES.md). Report
+The latest release is v0.1.2: see [RELEASE_NOTES.md](RELEASE_NOTES.md). Report
 bugs and ask for CRSs, frames or grids in
 [issues](https://github.com/solomonsealed/geodesy-go/issues), with the
 PROJ command and version that give the answer you expect.
