@@ -2,6 +2,7 @@ package geodesy
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,8 @@ import (
 var registry sync.Map // upper-case code -> definition
 
 // RegisterCRS makes CRSFromCode (and ParseCRS) resolve code ("EPSG:2056")
-// to a definition in any form ParseCRS reads.
+// to a definition in any form ParseCRS reads. The definition may be another
+// code; one that leads back to code is an error when it is resolved.
 func RegisterCRS(code, def string) {
 	registry.Store(strings.ToUpper(code), def)
 }
@@ -61,9 +63,21 @@ var utmFamilies = []struct {
 // the common CRSs of crs_epsg_table.go), "OGC:CRS84", "OGC:CRS83" and
 // "OGC:CRS27", or a code given to RegisterCRS.
 func CRSFromCode(code string) (*CRS, error) {
+	return crsFromCode(code, nil)
+}
+
+// crsFromCode resolves a code that the codes of via were registered as,
+// each as the next and the last as this one. A code that comes up a second
+// time is registered as itself: following it would never end, and Go
+// cannot recover from the stack overflow that ends it.
+func crsFromCode(code string, via []string) (*CRS, error) {
 	key := strings.ToUpper(strings.TrimSpace(code))
 	if def, ok := registry.Load(key); ok {
-		c, err := ParseCRS(def.(string))
+		via = append(via, key)
+		if slices.Contains(via[:len(via)-1], key) {
+			return nil, fmt.Errorf("geodesy: CRS %s is registered as itself: %s", key, strings.Join(via, " as "))
+		}
+		c, err := parseCRS(def.(string), via)
 		if err != nil {
 			return nil, err
 		}
