@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"math"
 	"net/http"
+	"regexp"
 	"sync"
 	"time"
 
@@ -73,9 +74,10 @@ func Open(dir string) (*Source, error) {
 // geodesy.ErrUnsupported; without GeoKeys it is taken to be one, as in PROJ.
 // A file with descriptions but no such band wraps it too, and so does one
 // that holds several grids, or one with a negative y scale, which PROJ and
-// GDAL read differently. A grid the store does not have wraps
-// geodesy.ErrGridNotFound; an area it does not cover wraps
-// geodesy.ErrOutsideDomain.
+// GDAL read differently. So does one with metadata about a band, such as its
+// scale, that geotiff-go cannot read: one byte that is not UTF-8 is enough. A
+// grid the store does not have wraps geodesy.ErrGridNotFound; an area it does
+// not cover wraps geodesy.ErrOutsideDomain.
 func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.VerticalGridOptions) (*geodesy.VerticalGrid, error) {
 	f, err := geotiff.Open(ctx, s.st, name, nil)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -93,9 +95,14 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 	if keys != nil && crs.Model != geokeys.ModelGeographic {
 		return nil, fmt.Errorf("%w: grid %s is not on longitude and latitude", geodesy.ErrUnsupported, name)
 	}
+	// geotiff-go gives no items for metadata that it cannot read. A scale, an
+	// offset or a description in it would be ignored without an error.
+	if t, ok := img.Tag(geotiff.TagGDALMetadata); ok && len(img.MetadataItems()) == 0 && bandItem.MatchString(t.Text()) {
+		return nil, fmt.Errorf("%w: geotiff-go cannot read the metadata of grid %s, which has to be GDAL's XML in UTF-8", geodesy.ErrUnsupported, name)
+	}
 	band, ok := heightBand(img)
 	if !ok {
-		return nil, fmt.Errorf("%w: no band of grid %s holds heights", geodesy.ErrUnsupported, name)
+		return nil, fmt.Errorf("%w: no band of grid %s is described as heights, such as geoid_undulation", geodesy.ErrUnsupported, name)
 	}
 	// PROJ reads a point from the innermost of a file's grids around it.
 	for _, other := range f.Images()[1:] {
@@ -165,6 +172,10 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 	actual, _ := s.cache.LoadOrStore(key, g)
 	return actual.(*geodesy.VerticalGrid), nil
 }
+
+// bandItem matches an item of a GDAL_METADATA tag with a value for one band,
+// such as its scale, offset or description.
+var bandItem = regexp.MustCompile(`sample="[^>]*>[^<]`)
 
 // heightBand returns the band of a grid that PROJ's vgridshift reads: the
 // last one described as heights, or the first if no band has a description.

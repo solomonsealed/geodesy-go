@@ -309,7 +309,10 @@ func (s bands) Read(_ context.Context, _ int, w geotiff.Window) (*zarr.NDArray, 
 //
 //	echo "12.25 47.25 0" | cct -d 9 +proj=vgridshift +grids=./scale.tif +multiplier=1
 //
-// It refuses the last grid, whose bands hold no heights.
+// It refuses no-heights.tif, whose bands hold no heights. It gives 2.25 for
+// latin1.tif too, but the unit there is not UTF-8, so geotiff-go cannot read
+// the metadata, and projgrid refuses the grid rather than give 2250. The only
+// item in the metadata of empty-item.tif has no value, so nothing is lost.
 func TestVerticalGridValues(t *testing.T) {
 	number := func(v float64) *float64 { return &v }
 	thousands := func(_, col, _ int) float64 { return 1000 * float64(col) }
@@ -347,6 +350,12 @@ func TestVerticalGridValues(t *testing.T) {
 			func(band, col, _ int) float64 { return float64(100*band + col) }, 2.25, nil},
 		{"no-heights.tif", "float32", nil, []cog.BandInfo{{Description: "latitude_offset"}, {Description: "longitude_offset"}},
 			func(_, col, _ int) float64 { return float64(col) }, 0, geodesy.ErrUnsupported},
+		{"second-band.tif", "float32", -88.8888,
+			[]cog.BandInfo{{Description: "geoid_undulation", Offset: number(1)}, {Description: "hydroid_height", Scale: number(0.5)}},
+			hole(-88.8888, 2), 2.571428571, nil},
+		{"latin1.tif", "int32", nil, []cog.BandInfo{{Scale: number(0.001), Unit: "m\xe8tre"}}, thousands, 0, geodesy.ErrUnsupported},
+		{"empty-item.tif", "float32", nil, []cog.BandInfo{{Metadata: map[string]string{"SOURCE": ""}}},
+			func(_, col, _ int) float64 { return float64(col) }, 2.25, nil},
 	} {
 		f, err := os.Create(filepath.Join(dir, tc.name))
 		if err != nil {
@@ -376,7 +385,9 @@ func TestVerticalGridValues(t *testing.T) {
 // With a negative y scale, PROJ takes the first row of a grid for the
 // southernmost, and GDAL and geotiff-go for the northernmost. In a file of
 // several grids, PROJ reads a point from the innermost one around it. Neither
-// is read. A further image without coordinates is no grid, to PROJ either.
+// is read. A further image without coordinates is no grid, to PROJ either, and
+// neither is an overview. The metadata of overviews.tif is not UTF-8, but says
+// nothing about its band, so the grid is read.
 func TestVerticalGridLayouts(t *testing.T) {
 	dir := t.TempDir()
 	src := New(zarr.NewLocalStoreReadOnly(dir))
@@ -395,6 +406,13 @@ func TestVerticalGridLayouts(t *testing.T) {
 	binary.LittleEndian.PutUint32(two[size-4:], uint32(size))
 	unplaced := slices.Clone(two)
 	binary.LittleEndian.PutUint16(unplaced[size+2+10*12:], 33551) // for the second's ModelPixelScale
+	var overviews cog.Buffer
+	spec := cog.Spec{Width: 64, Height: 48, Bands: 1, DataType: "float32", BlockSize: 16, Overviews: cog.Overviews{Resampling: cog.Nearest},
+		EPSG: 4326, PixelIsPoint: true, Transform: [6]float64{9.5, 1, 0, 50.5, 0, -1}, Metadata: map[string]string{"AREA": "Qu\xe9bec"}}
+	column := func(_, col, _ int) float64 { return float64(col) }
+	if err := cog.Write(context.Background(), &overviews, spec, bands{"float32", 1, column}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		file []byte
@@ -403,6 +421,7 @@ func TestVerticalGridLayouts(t *testing.T) {
 		{"negative-y.tif", negative, geodesy.ErrUnsupported},
 		{"two-grids.tif", two, geodesy.ErrUnsupported},
 		{"unplaced.tif", unplaced, nil},
+		{"overviews.tif", overviews.Bytes(), nil},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, tc.name), tc.file, 0o644); err != nil {
 			t.Fatal(err)

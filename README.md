@@ -195,8 +195,8 @@ or `projinfo` command, and replay pyproj's answers for every built-in CRS
 
 Two live comparisons are opt-in:
 
-- `GEODESY_PROJ=1` reads GEOID18 and EGM2008 from the PROJ CDN in
-  `projgrid`, and compares heights, the survey above, and a missing grid
+- `GEODESY_PROJ=1` reads GEOID18, EGM2008 and Canada's HT2 from the PROJ CDN
+  in `projgrid`, and compares heights, the survey above, and a missing grid
   with PROJ's `cct` and `cs2cs` (with `PROJ_NETWORK=ON`), when they are
   installed:
 

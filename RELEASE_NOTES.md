@@ -16,7 +16,7 @@
   reads in the right place, in PROJ too. A grid whose GeoKeys geotiff-go does
   not accept is now refused with `ErrUnsupported`. v0.1.3 does not accept keys
   that share more than a few values, also in some harmless files; a copy of
-  such a file that GDAL writes opens. The grids on PROJ's CDN read as before.
+  such a file that GDAL writes opens. This changes no grid on PROJ's CDN.
 - `projgrid` reads the heights that PROJ's `vgridshift` reads in a GeoTIFF
   grid ([#45](https://github.com/solomonsealed/geodesy-go/issues/45)). It used
   to take the pixels of the first band as they are, without an error.
@@ -27,13 +27,19 @@
     stop doing so.
   - If bands have descriptions, the last one described as `geoid_undulation`,
     `vertical_offset`, `hydroid_height` or `ellipsoidal_height_offset` is read.
-    A grid without such a band is refused with `ErrUnsupported`, as PROJ
-    refuses it, also if it has only one band. Horizontal grids used to read as
-    if they held heights.
+    A grid with descriptions but no such band is refused with `ErrUnsupported`,
+    as PROJ refuses it, also if it has only one band. If it is a geoid grid of
+    your own, describe its band as `geoid_undulation`, and it reads, in PROJ
+    too. Horizontal grids used to read as if they held heights. Without
+    descriptions, the first band is read, as before.
   - Nodata is compared as a float32. Nodes with a nodata value such as
     -88.8888, which no float32 equals, used to read as heights.
   - A file of several grids, and a grid with a negative y scale, which PROJ and
     GDAL put at different places, are refused with `ErrUnsupported`.
+  - A grid with metadata about a band, such as its scale, that geotiff-go
+    cannot read is refused with `ErrUnsupported` too, although PROJ reads it.
+    One byte that is not UTF-8 is enough. Write the metadata in UTF-8, and the
+    grid reads.
 
   The other vertical grids on the CDN read as before.
 - A code that `RegisterCRS` maps to itself, or to a code that leads back to
