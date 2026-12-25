@@ -220,11 +220,6 @@ func ParseWKT(s string) (*CRS, error) {
 	if v.node == nil {
 		return nil, fmt.Errorf("geodesy: invalid WKT: not a CRS")
 	}
-	for _, n := range []*wktNode{v.node, vert} {
-		if u := zeroUnit(n); u != nil {
-			return nil, fmt.Errorf("geodesy: invalid WKT unit %q: a conversion factor of 0", u.str(0))
-		}
-	}
 	c, err := crsFromWKT(v.node)
 	if err != nil {
 		return nil, err
@@ -366,38 +361,40 @@ func wktGreenwich(n *wktNode) error {
 	if lon != 0 {
 		return fmt.Errorf("%w: prime meridian %q", ErrUnsupported, pm.str(0))
 	}
-	return nil
+	_, err := wktUnit(pm, "ANGLEUNIT", "UNIT")
+	return err
 }
 
-// zeroUnit returns a unit at or under n whose conversion factor is 0, or
-// nil. Such a unit converts nothing: PROJ reads the CRS and transforms
-// nothing with it. Elsewhere a factor of 0 stands for a unit not given.
-func zeroUnit(n *wktNode) *wktNode {
-	if n == nil {
-		return nil
-	}
-	switch strings.ToUpper(n.key) {
-	case "UNIT", "LENGTHUNIT", "ANGLEUNIT", "SCALEUNIT":
-		if f, ok := n.num(1); ok && f == 0 {
-			return n
-		}
-	}
-	for _, c := range n.children {
-		if u := zeroUnit(c.node); u != nil {
-			return u
-		}
-	}
-	return nil
-}
-
-// wktUnit returns the conversion factor of a UNIT-like child of n.
-func wktUnit(n *wktNode, keys ...string) float64 {
+// wktUnit returns the conversion factor of a UNIT-like child of n, 0 if
+// not given. It refuses a factor of 0, which converts nothing: PROJ reads
+// the CRS and builds no transformation with it.
+func wktUnit(n *wktNode, keys ...string) (float64, error) {
 	if u := n.node(keys...); u != nil {
 		if f, ok := u.num(1); ok {
-			return f
+			if f == 0 {
+				return 0, zeroWKTUnit(u)
+			}
+			return f, nil
 		}
 	}
-	return 0
+	return 0, nil
+}
+
+func zeroWKTUnit(u *wktNode) error {
+	return fmt.Errorf("geodesy: invalid WKT unit %q: a conversion factor of 0", u.str(0))
+}
+
+// wktAxisUnit returns the unit of a coordinate system: after its axes or on
+// them, 0 if not given.
+func wktAxisUnit(n *wktNode, keys ...string) (float64, error) {
+	f, err := wktUnit(n, keys...)
+	for _, ax := range n.nodes("AXIS") {
+		if f != 0 || err != nil {
+			break
+		}
+		f, err = wktUnit(ax, keys...)
+	}
+	return f, err
 }
 
 // proj4Extension returns a WKT1 EXTENSION["PROJ4", "..."], which PROJ
@@ -439,20 +436,15 @@ func esriStyle(n *wktNode) bool {
 
 // wktVertical returns the datum name and the unit (metres) of a vertical
 // CRS node: "" and 0 for other nodes, and for what it does not give. WKT1
-// puts the unit on the CRS, WKT2 on its axis or after it.
+// puts the unit on the CRS, WKT2 on its axis or after it. A unit of 0 is
+// one not given: the horizontal coordinates do not depend on it.
 func wktVertical(n *wktNode) (datum string, unit float64) {
 	switch strings.ToUpper(n.key) {
 	case "VERT_CS", "VERTCS", "VERTCRS", "VERTICALCRS":
 		if d := n.find("VERT_DATUM", "VDATUM", "VERTICALDATUM", "VRF", "ENSEMBLE"); d != nil {
 			datum = datumName(d.str(0), esriStyle(n))
 		}
-		if unit = wktUnit(n, "LENGTHUNIT", "UNIT"); unit == 0 {
-			for _, ax := range n.nodes("AXIS") {
-				if unit = wktUnit(ax, "LENGTHUNIT", "UNIT"); unit != 0 {
-					break
-				}
-			}
-		}
+		unit, _ = wktAxisUnit(n, "LENGTHUNIT", "UNIT")
 	}
 	return datum, unit
 }
@@ -472,7 +464,11 @@ func geogcsWKT1(n *wktNode) (*CRS, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u := wktUnit(n, "UNIT"); u != 0 && !isDegree(u) {
+	u, err := wktUnit(n, "UNIT")
+	if err != nil {
+		return nil, err
+	}
+	if u != 0 && !isDegree(u) {
 		return nil, fmt.Errorf("%w: geographic CRS in units of %v radians", ErrUnsupported, u)
 	}
 	c, err := newCRS("longlat", ell, rf, nil, nil, 1)
@@ -501,11 +497,17 @@ func projcsWKT1(n *wktNode) (*CRS, error) {
 	if err != nil {
 		return nil, err
 	}
-	angular := wktUnit(geog, "UNIT")
+	angular, err := wktUnit(geog, "UNIT")
+	if err != nil {
+		return nil, err
+	}
 	if angular == 0 {
 		angular = degToRad
 	}
-	linear := wktUnit(n, "UNIT")
+	linear, err := wktUnit(n, "UNIT")
+	if err != nil {
+		return nil, err
+	}
 	if linear == 0 {
 		linear = 1
 	}
@@ -536,8 +538,12 @@ func projcsWKT1(n *wktNode) (*CRS, error) {
 	return named(c, n), nil
 }
 
-// newCRSWithAux applies a method's auxiliary parameter (R_A, R_C) before
-// setting up the CRS.
+// newCRSWithAux sets up the CRS of a WKT or PROJJSON conversion, after
+// applying its method's auxiliary parameter (R_A, R_C). Transverse Mercator
+// takes a scale factor below 0 if its false easting and northing are 0, as
+// ESRI writes the South African Lo grids (ESRI:102470): PROJ projects it
+// with +axis=wsu and the positive factor, which negates both coordinates as
+// the negative factor does.
 func newCRSWithAux(proj string, ell ellipsoidParams, rf float64, params map[string]float64, strs map[string]string, toMeter float64) (*CRS, error) {
 	if _, ok := strs["R_A"]; ok {
 		delete(strs, "R_A")
@@ -554,12 +560,14 @@ func newCRSWithAux(proj string, ell ellipsoidParams, rf float64, params map[stri
 			ell, rf = newEllipsoidParams(ell.a*math.Sqrt(1-ell.es)/t, 0), 0
 		}
 	}
-	return newCRS(proj, ell, rf, params, strs, toMeter)
+	mirrored := proj == "tmerc" && params["x_0"] == 0 && params["y_0"] == 0
+	return setupCRS(proj, ell, rf, params, strs, toMeter, mirrored)
 }
 
 // wkt2Params reads the PARAMETERs of a WKT2 CONVERSION or
-// DERIVINGCONVERSION.
-func wkt2Params(conv *wktNode) []paramValue {
+// DERIVINGCONVERSION. It refuses a unit of 0, except on a value of 0, which
+// is 0 in any unit.
+func wkt2Params(conv *wktNode) ([]paramValue, error) {
 	var values []paramValue
 	for _, p := range conv.nodes("PARAMETER") {
 		v, ok := p.num(1)
@@ -569,6 +577,9 @@ func wkt2Params(conv *wktNode) []paramValue {
 		pv := paramValue{name: p.str(0), value: v}
 		if u := p.node("ANGLEUNIT", "LENGTHUNIT", "SCALEUNIT", "UNIT"); u != nil {
 			if f, ok := u.num(1); ok {
+				if f == 0 && v != 0 {
+					return nil, zeroWKTUnit(u)
+				}
 				pv.unit = f
 			}
 		}
@@ -581,7 +592,7 @@ func wkt2Params(conv *wktNode) []paramValue {
 		}
 		values = append(values, pv)
 	}
-	return values
+	return values, nil
 }
 
 func methodCode(m *wktNode) int {
@@ -598,28 +609,20 @@ func methodCode(m *wktNode) int {
 
 // cartesianUnit returns the length unit of a WKT2 CS: on its axes or
 // after them.
-func cartesianUnit(n *wktNode) float64 {
-	if f := wktUnit(n, "LENGTHUNIT", "UNIT"); f != 0 {
-		return f
+func cartesianUnit(n *wktNode) (float64, error) {
+	f, err := wktAxisUnit(n, "LENGTHUNIT", "UNIT")
+	if f == 0 {
+		f = 1
 	}
-	for _, ax := range n.nodes("AXIS") {
-		if f := wktUnit(ax, "LENGTHUNIT", "UNIT"); f != 0 {
-			return f
-		}
-	}
-	return 1
+	return f, err
 }
 
-func angularUnit(n *wktNode) float64 {
-	if f := wktUnit(n, "ANGLEUNIT", "UNIT"); f != 0 {
-		return f
+func angularUnit(n *wktNode) (float64, error) {
+	f, err := wktAxisUnit(n, "ANGLEUNIT", "UNIT")
+	if f == 0 {
+		f = degToRad
 	}
-	for _, ax := range n.nodes("AXIS") {
-		if f := wktUnit(ax, "ANGLEUNIT", "UNIT"); f != 0 {
-			return f
-		}
-	}
-	return degToRad
+	return f, err
 }
 
 func projcrsWKT2(n *wktNode) (*CRS, error) {
@@ -646,8 +649,19 @@ func projcrsWKT2(n *wktNode) (*CRS, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: conversion method %q", ErrUnsupported, mn.str(0))
 	}
-	linear := cartesianUnit(n)
-	name, params, strs, err := projParamsOf(m, wkt2Params(conv), angularUnit(base), linear)
+	linear, err := cartesianUnit(n)
+	if err != nil {
+		return nil, err
+	}
+	angular, err := angularUnit(base)
+	if err != nil {
+		return nil, err
+	}
+	values, err := wkt2Params(conv)
+	if err != nil {
+		return nil, err
+	}
+	name, params, strs, err := projParamsOf(m, values, angular, linear)
 	if err != nil {
 		return nil, err
 	}
@@ -675,7 +689,14 @@ func geogcrsWKT2(n *wktNode) (*CRS, error) {
 		if mn == nil {
 			return nil, fmt.Errorf("geodesy: WKT DERIVINGCONVERSION without METHOD")
 		}
-		params, err := rotatedPoleParams(mn.str(0), wkt2Params(conv))
+		if _, err := angularUnit(n); err != nil {
+			return nil, err
+		}
+		values, err := wkt2Params(conv)
+		if err != nil {
+			return nil, err
+		}
+		params, err := rotatedPoleParams(mn.str(0), values)
 		if err != nil {
 			return nil, err
 		}
@@ -695,7 +716,11 @@ func geogcrsWKT2(n *wktNode) (*CRS, error) {
 	if err != nil {
 		return nil, err
 	}
-	if u := angularUnit(n); !isDegree(u) {
+	u, err := angularUnit(n)
+	if err != nil {
+		return nil, err
+	}
+	if !isDegree(u) {
 		return nil, fmt.Errorf("%w: geographic CRS in units of %v radians", ErrUnsupported, u)
 	}
 	c, err := newCRS("longlat", ell, rf, nil, nil, 1)

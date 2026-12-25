@@ -90,7 +90,7 @@ func (c *CRS) Units() float64 { return c.toMeter }
 
 // VerticalUnits returns the size in metres of the unit of a compound CRS's
 // heights, as its WKT or PROJJSON gives it for its vertical CRS: 0 if the
-// definition has no vertical CRS, or gives it no unit.
+// definition has no vertical CRS, or gives it no unit or one of 0.
 func (c *CRS) VerticalUnits() float64 { return c.vunit }
 
 // Geographic returns the geographic CRS of the CRS: longitude and
@@ -156,6 +156,12 @@ func (c *CRS) String() string {
 // newCRS sets up a CRS from PROJ parameters (angles in degrees, lengths
 // in metres) on the ellipsoid ell.
 func newCRS(projName string, ell ellipsoidParams, rf float64, params map[string]float64, strs map[string]string, toMeter float64) (*CRS, error) {
+	return setupCRS(projName, ell, rf, params, strs, toMeter, false)
+}
+
+// setupCRS is newCRS, which with mirrored also projects with a scale factor
+// below 0 (see newCRSWithAux).
+func setupCRS(projName string, ell ellipsoidParams, rf float64, params map[string]float64, strs map[string]string, toMeter float64, mirrored bool) (*CRS, error) {
 	if toMeter == 0 {
 		toMeter = 1
 	}
@@ -176,7 +182,7 @@ func newCRS(projName string, ell ellipsoidParams, rf float64, params map[string]
 	} else if k, ok := c.params["k"]; ok {
 		k0 = k
 	}
-	if !(k0 > 0) {
+	if !(k0 > 0 || mirrored && k0 < 0) {
 		c.err = fmt.Errorf("%w: geodesy: %s: k_0 should be > 0", ErrInvalidProjection, projName)
 	}
 	if projName == "longlat" || projName == "latlong" || projName == "lonlat" || projName == "latlon" {

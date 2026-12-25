@@ -1,6 +1,7 @@
 package geodesy
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -230,7 +231,8 @@ func projjsonVertical(m map[string]any) (datum string, unit float64, err error) 
 		}
 	case "VerticalCRS":
 		if cs, ok := m["coordinate_system"].(map[string]any); ok {
-			if unit, err = csUnit(cs, "linear"); err != nil {
+			// The horizontal coordinates do not depend on a unit of 0.
+			if unit, err = csUnit(cs, "linear"); err != nil && !errors.Is(err, errZeroUnit) {
 				return "", 0, err
 			}
 		}
@@ -347,6 +349,9 @@ func projjsonLength(v any) (float64, bool) {
 	return f, true
 }
 
+// errZeroUnit is wrapped by unitFactor's error for a conversion factor of 0.
+var errZeroUnit = errors.New("a conversion factor of 0")
+
 // unitFactor returns the conversion factor of a PROJJSON unit (to metres
 // or radians), 0 if unknown. It refuses one that is not finite, and one of
 // 0, which converts nothing.
@@ -369,8 +374,11 @@ func unitFactor(u any) (float64, error) {
 		}
 	case map[string]any:
 		if f, ok := toFloat(x["conversion_factor"]); ok {
-			if !finite(f) || f == 0 {
+			if !finite(f) {
 				return 0, fmt.Errorf("geodesy: invalid PROJJSON unit %v", x)
+			}
+			if f == 0 {
+				return 0, fmt.Errorf("geodesy: invalid PROJJSON unit %v: %w", x, errZeroUnit)
 			}
 			return f, nil
 		}
@@ -457,8 +465,9 @@ func projjsonParams(conv map[string]any) ([]paramValue, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A value of 0 is 0 in any unit (see wkt2Params).
 		unit, err := unitFactor(pm["unit"])
-		if err != nil {
+		if err != nil && !(v == 0 && errors.Is(err, errZeroUnit)) {
 			return nil, err
 		}
 		pv := paramValue{name: name, value: v, code: code, unit: unit}
