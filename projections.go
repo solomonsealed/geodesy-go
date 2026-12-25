@@ -118,18 +118,11 @@ func newUtm(pp *projParams) (projection, error) {
 		pp.y0 = 0
 	}
 	pp.x0 = 500000
-	var zone int
-	if z, ok := pp.p["zone"]; ok {
-		zone = int(z)
-		if zone < 1 || zone > 60 {
-			return nil, fmt.Errorf("geodesy: invalid UTM zone %d", zone)
-		}
-		zone--
-	} else {
-		zone = int(math.Round(math.Floor((adjlon(pp.lam0) + math.Pi) * 30 / math.Pi)))
-		zone = max(0, min(59, zone))
+	zone := int(pp.p["zone"])
+	if zone < 1 || zone > 60 {
+		return nil, fmt.Errorf("geodesy: invalid UTM zone %d", zone)
 	}
-	pp.lam0 = (float64(zone)+.5)*math.Pi/30 - math.Pi
+	pp.lam0 = (float64(zone-1)+.5)*math.Pi/30 - math.Pi
 	pp.k0 = 0.9996
 	pp.phi0 = 0
 	return newTmerc(pp), nil
@@ -264,8 +257,6 @@ func newLcc(pp *projParams) (projection, error) {
 	phi2 := phi1
 	if pp.has("lat_2") {
 		phi2 = pp.rad("lat_2")
-	} else if !pp.has("lat_0") {
-		pp.phi0 = phi1
 	}
 	if math.Abs(phi1+phi2) < eps10 {
 		return nil, fmt.Errorf("geodesy: lcc: |lat_1 + lat_2| should be > 0")

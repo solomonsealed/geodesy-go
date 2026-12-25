@@ -47,6 +47,10 @@ func TestEllipsoidRanges(t *testing.T) {
 		"+proj=merc +ellps=WGS84 +R=0":             "+R=0",
 		"+proj=longlat +a=-6378137 +rf=298.257":    "+a=-6378137",
 		"+proj=merc +ellps=sphere +a=5":            "invalid ellipsoid",
+		"+proj=merc +ellps=WGS84 +f=1.5":           "+f=1.5",
+		"+proj=merc +ellps=clrk66 +rf=0":           "+rf=0",
+		"+proj=merc +datum=WGS84 +es=1":            "+es=1",
+		"+proj=merc +f=0":                          "+f without +a, +ellps or +datum",
 		rangesWKT("1", "0.9996", "1"):              "invalid WKT ellipsoid",
 		rangesWKT("0.5", "0.9996", "1"):            "invalid WKT ellipsoid",
 		`GEOGCS["x",DATUM["d",SPHEROID["s",6378137,298.257223563,LENGTHUNIT["u",-1]]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]`: "invalid WKT ellipsoid",
@@ -119,7 +123,7 @@ func TestScaleFactorRange(t *testing.T) {
 	}
 }
 
-// What PROJ reads is still read, with its coordinates for 10°E 45°N (proj
+// What PROJ reads is still read, with its coordinates for 10°E 45°N (cs2cs
 // 9.7.1, and pyproj 3.8.0 on PROJ 9.9.0 for the WKT and PROJJSON): +R
 // replaces +a and the shape, the first of +rf, +f, +es, +e and +b given
 // decides the shape and the rest is not checked, +f=0 and +b equal to +a
@@ -133,7 +137,7 @@ func TestEllipsoidPrecedence(t *testing.T) {
 		x, y float64
 	}{
 		{"+proj=merc +ellps=WGS84", 1113194.908, 5591295.919},
-		{"+proj=merc +ellps=WGS84 +f=0", 1113194.908, 5621521.486},
+		{"+proj=merc +a=6378137 +f=0", 1113194.908, 5621521.486},
 		{"+proj=merc +a=6378137 +b=6378137", 1113194.908, 5621521.486},
 		{"+proj=merc +a=6378137 +rf=298.257 +b=-5", 1113194.908, 5591295.896},
 		{"+proj=merc +a=6378137 +rf=298.257 +b=0", 1113194.908, 5591295.896},

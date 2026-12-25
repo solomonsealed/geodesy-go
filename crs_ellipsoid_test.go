@@ -22,10 +22,6 @@ var eccentricityCases = []struct {
 }{
 	{"+proj=merc +a=6378137 +es=0.0066943799901413165", 1113194.907933, 5591295.918553, 298.257223563, false},
 	{"+proj=merc +a=6378137 +e=0.0818191908426215", 1113194.907933, 5591295.918553, 298.257223563, false},
-	{"+proj=merc +ellps=GRS80 +e=0.0818191908426215", 1113194.907933, 5591295.918553, 298.257223563, false},
-	// An explicit shape replaces the shape of +ellps, and +es=0 or +e=0
-	// is a sphere.
-	{"+proj=merc +ellps=WGS84 +es=0", 1113194.907933, 5621521.486192, 0, true},
 	{"+proj=merc +a=6378137 +e=0", 1113194.907933, 5621521.486192, 0, true},
 	// PROJ takes the first of rf, f, es, e and b that is given.
 	{"+proj=merc +a=6378137 +rf=298.257223563 +es=0.1", 1113194.907933, 5591295.918553, 298.257223563, false},
@@ -66,9 +62,9 @@ func TestProjStringEccentricity(t *testing.T) {
 	}
 }
 
-// Eccentricities PROJ 9.7.1 refuses ("Invalid value for an argument"), and
-// the spherifications other than R_A, which this package does not
-// implement.
+// Eccentricities PROJ 9.7.1 refuses ("Invalid value for an argument"), a datum
+// it does not know, and the spherifications other than R_A, which this package
+// does not implement.
 func TestProjStringEllipsoidRefused(t *testing.T) {
 	for _, def := range []string{
 		"+proj=merc +a=6378137 +es=1",
@@ -81,6 +77,7 @@ func TestProjStringEllipsoidRefused(t *testing.T) {
 		}
 	}
 	for _, def := range []string{
+		"+proj=merc +ellps=WGS84 +datum=foo",
 		"+proj=merc +ellps=WGS84 +R_V",
 		"+proj=merc +ellps=WGS84 +R_a",
 		"+proj=merc +ellps=WGS84 +R_g",

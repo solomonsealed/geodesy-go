@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ type CRS struct {
 	// for NAD83(2011) whether its definition is a code, WKT2, PROJJSON or
 	// WKT1, which spells it "NAD83_National_Spatial_Reference_System_2011"
 	// (GDAL) or "D_NAD_1983_2011" (ESRI). It is empty if the definition
-	// names none (a PROJ string without +datum, say).
+	// names none (a PROJ string with +ellps and no +datum, say).
 	Datum string
 	// VerticalDatum is the name of the vertical datum of a compound CRS
 	// ("North American Vertical Datum 1988" for NAVD88 heights), as PROJ
@@ -176,12 +177,7 @@ func setupCRS(projName string, ell ellipsoidParams, rf float64, params map[strin
 	// PROJ checks the scale factor as it is given, before the projection
 	// is set up, so also where the projection takes no scale factor or
 	// sets its own: "Invalid value for k/k_0: it should be > 0".
-	k0 := 1.0
-	if k, ok := c.params["k_0"]; ok {
-		k0 = k
-	} else if k, ok := c.params["k"]; ok {
-		k0 = k
-	}
+	k0 := scaleFactor(c.params)
 	if !(k0 > 0 || mirrored && k0 < 0) {
 		c.err = fmt.Errorf("%w: geodesy: %s: k_0 should be > 0", ErrInvalidProjection, projName)
 	}
@@ -213,6 +209,17 @@ func setupCRS(projName string, ell ellipsoidParams, rf float64, params map[strin
 	}
 	c.proj = p
 	return c, nil
+}
+
+// scaleFactor returns the scale factor of PROJ parameters: +k_0, or else +k.
+func scaleFactor(p map[string]float64) float64 {
+	if k, ok := p["k_0"]; ok {
+		return k
+	}
+	if k, ok := p["k"]; ok {
+		return k
+	}
+	return 1
 }
 
 const radToDeg = 1 / degToRad
@@ -376,14 +383,26 @@ func finishEllipsoid(p ellipsoidParams) ellipsoidParams {
 }
 
 // ParseProjString parses a PROJ string ("+proj=utm +zone=33
-// +datum=WGS84"), for the projections this package implements.
+// +datum=WGS84"), for the projections this package implements. It reads the
+// CRS that PROJ's cs2cs, projinfo and pyproj read in it. For a few strings,
+// such as +proj=lcc with only +lat_1, that is not what proj and cct project
+// with.
 func ParseProjString(s string) (*CRS, error) {
+	// PROJ sets up the projection first, and refuses the string if that fails.
+	c, err := parseProjString(s, false)
+	if err != nil || c.err != nil {
+		return c, err
+	}
+	return parseProjString(s, true)
+}
+
+// parseProjString parses a PROJ string as the projection it describes, as proj
+// and cct do, or with asCRS as the CRS that PROJ reads in it.
+func parseProjString(s string, asCRS bool) (*CRS, error) {
 	params := map[string]float64{}
 	strs := map[string]string{}
-	var ellps, datum string
 	var a, b, rf, f, r, es, e float64
-	var hasES, hasE bool
-	given := map[string]string{} // +a, +b, +rf, +f and +R, as written
+	given := map[string]string{} // the datum and the ellipsoid, as written
 	ra := false
 	proj := ""
 	toMeter := 1.0
@@ -404,10 +423,8 @@ func ParseProjString(s string) (*CRS, error) {
 		switch k {
 		case "proj":
 			proj = v
-		case "ellps":
-			ellps = v
-		case "datum":
-			datum = v
+		case "ellps", "datum":
+			given[k] = v
 		case "a":
 			a, err = num()
 			given[k] = v
@@ -421,12 +438,12 @@ func ParseProjString(s string) (*CRS, error) {
 			f, err = num()
 			given[k] = v
 		case "es":
-			hasES = true
+			given[k] = v
 			if es, err = num(); err == nil && !(es >= 0 && es < 1) {
 				err = fmt.Errorf("geodesy: PROJ string: invalid +es=%s", v)
 			}
 		case "e":
-			hasE = true
+			given[k] = v
 			if e, err = num(); err == nil && !(e >= 0 && e < 1) {
 				err = fmt.Errorf("geodesy: PROJ string: invalid +e=%s", v)
 			}
@@ -489,16 +506,25 @@ func ParseProjString(s string) (*CRS, error) {
 	if proj == "" {
 		return nil, fmt.Errorf("geodesy: PROJ string without +proj: %q", s)
 	}
-	var datumName string
-	if d, ok := projDatums[datum]; ok {
-		datumName = d[1]
-		if ellps == "" {
-			ellps = d[0]
-		}
-	} else if ellps == "" && datum != "" {
-		return nil, fmt.Errorf("%w: datum %q", ErrUnsupported, datum)
-	}
 	has := func(k string) bool { _, ok := given[k]; return ok }
+	ra = ra && !has("R") // PROJ reads nothing else beside +R
+	asCRS, refused := settleParams(proj, params, ra, asCRS)
+	if len(given) == 0 && asCRS {
+		given["datum"] = "WGS84" // PROJ's default for a CRS
+	} else if len(given) == 0 {
+		given["ellps"] = "GRS80" // and for a projection
+	}
+	ellps, datumName := given["ellps"], ""
+	if has("datum") {
+		d, ok := projDatums[given["datum"]]
+		if !ok {
+			return nil, fmt.Errorf("%w: datum %q", ErrUnsupported, given["datum"])
+		}
+		datumName = d[1]
+		if asCRS || !has("ellps") {
+			ellps = d[0] // a projection takes +ellps first
+		}
+	}
 	invalid := func(k string) error {
 		v, ok := given[k]
 		if !ok {
@@ -528,25 +554,37 @@ func ParseProjString(s string) (*CRS, error) {
 			shape = "rf"
 		case has("f"):
 			shape = "f"
-		case hasES || hasE:
+		case has("es") || has("e"):
 			shape = "es"
 		case has("b"):
 			shape = "b"
 		}
-		if ellps == "" && !has("a") {
-			ellps = "GRS80" // PROJ's default ellipsoid
-		}
-		if ellps != "" {
+		if has("ellps") || has("datum") {
 			def, ok := namedEllipsoids[ellps]
 			if !ok {
 				return nil, fmt.Errorf("%w: ellipsoid %q", ErrUnsupported, ellps)
 			}
+			if asCRS && given["datum"] == "ire65" {
+				def = [3]float64{def[0], 299.3249646} // a projection has b, 2 mm away
+			}
 			if !has("a") {
 				a = def[0]
 			}
-			if shape == "" {
-				rf, b = def[1], def[2]
+			// Beside +ellps or +datum, a CRS takes its shape from +b or +rf
+			// only, and not from +rf if +ellps is one that PROJ defines by b.
+			// PROJ has no method for ups and leaves it +es and +e.
+			byB := asCRS && !has("datum") && def[2] != 0
+			if asCRS && (shape == "f" || shape == "es" && proj != "ups") || byB && shape == "rf" {
+				shape = ""
 			}
+			if shape == "" {
+				rf, f, b = def[1], 0, def[2]
+				if has("a") && !byB {
+					b = a * (def[2] / def[0]) // +a keeps the flattening
+				}
+			}
+		} else if !has("a") {
+			return nil, fmt.Errorf("geodesy: PROJ string: +%s without +a, +ellps or +datum", shape)
 		}
 		switch shape {
 		case "rf":
@@ -559,7 +597,7 @@ func ParseProjString(s string) (*CRS, error) {
 		case "es":
 			// An eccentricity becomes the flattening 1 - sqrt(1 - es),
 			// written without cancellation.
-			if !hasES {
+			if !has("es") {
 				es = e * e
 			}
 			rf, f, b = 0, es/(1+math.Sqrt(1-es)), 0
@@ -581,8 +619,66 @@ func ParseProjString(s string) (*CRS, error) {
 	if err != nil {
 		return nil, err
 	}
+	if refused != nil {
+		c.err = fmt.Errorf("%w: %v", ErrInvalidProjection, refused)
+	}
 	c.Datum = datumName
 	return c, nil
+}
+
+// settleParams settles the parameters of a PROJ string, +R_A (ra) among them,
+// that PROJ reads in one way for a CRS (asCRS) and in another for a projection.
+// It fails where PROJ reads no CRS. It reports whether the string is read as a
+// CRS: if it has a parameter that projections read and the CRS has no place
+// for, PROJ projects with the string itself.
+func settleParams(proj string, p map[string]float64, ra, asCRS bool) (bool, error) {
+	has := func(keys ...string) bool {
+		return slices.ContainsFunc(keys, func(k string) bool { _, ok := p[k]; return ok })
+	}
+	k0 := scaleFactor(p)
+	extra := !asCRS || has("over", "lon_wrap") || ra && proj != "laea" && proj != "cea"
+	switch proj {
+	case "lcc":
+		// With neither +lat_0 nor +lat_2, a projection is 1SP with +lat_1 for
+		// both, and a CRS is 2SP with 0 for both.
+		switch {
+		case has("lat_0", "lat_2"):
+		case extra:
+			p["lat_0"] = p["lat_1"]
+		default:
+			p["lat_0"], p["lat_2"] = 0, 0
+		}
+	case "stere":
+		polar := math.Abs(math.Abs(p["lat_0"])-90) < 1e-10
+		switch {
+		case !has("lat_ts"):
+		case !polar:
+			extra = true
+		case math.Abs(p["lat_ts"]-p["lat_0"]) < 1e-10:
+		case asCRS && math.Abs(k0-1) > 1e-10:
+			// Polar Stereographic has a scale factor (variant A) or a
+			// standard parallel (variant B). The projection ignores +k_0.
+			return true, fmt.Errorf("geodesy: stere: both +lat_ts and +k_0")
+		case !extra:
+			// Variant B is at the pole of its standard parallel.
+			p["lat_0"] = 90
+			if p["lat_ts"] < 0 {
+				p["lat_0"] = -90
+			}
+		}
+	case "cea", "merc":
+		if proj == "cea" && asCRS && !has("lat_ts") && k0 > 1 {
+			return true, fmt.Errorf("geodesy: cea: k_0 should be <= 1")
+		}
+		extra = extra || has("lat_0") || has("lat_ts") && has("k", "k_0")
+	case "geos", "sinu":
+		extra = extra || has("lat_0", "k", "k_0")
+	case "aea", "laea", "eqc", "webmerc":
+		extra = extra || has("k", "k_0")
+	case "utm", "ups":
+		extra = extra || has("lat_0", "lon_0", "x_0", "y_0", "k", "k_0") || proj == "ups" && has("south")
+	}
+	return !extra, nil
 }
 
 // sphereRA is the sphere of the ellipsoid's area (PROJ's R_A).

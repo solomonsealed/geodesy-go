@@ -22,7 +22,7 @@
   be applied, without an error. A standard parallel that is not given is now
   0, as in PROJ; without the second, the method used to be read as 1SP. With
   neither, `Forward` and `Inverse` now fail with `ErrInvalidProjection`, as
-  PROJ fails. ESRI's `Lambert_Conformal_Conic`, PROJ strings with `+k_0` and
+  PROJ fails. ESRI's `Lambert_Conformal_Conic`, the `+k_0` of PROJ strings and
   every CRS in PROJ's database read as before. EPSG:6200 (deprecated),
   EPSG:6201, EPSG:6202 and EPSG:6966 (NAD27 / Michigan) need their factor of
   1.0000382. A definition that names their method
@@ -40,8 +40,31 @@
   Mercator with a negative factor and no false easting or northing still
   projects, as in PROJ (ESRI:102470, a South African Lo grid). `+proj=merc
   +a=-6378137` used to mirror every coordinate, and `+k_0=0` to put every
-  point at the false origin. `+f=0` is now a sphere beside `+ellps`, as in
-  PROJ; it used to be ignored there.
+  point at the false origin. `+f=0` is now a sphere beside `+b`, as in PROJ;
+  it used to be ignored there.
+- A PROJ string is read as the CRS that `cs2cs`, `projinfo` and pyproj read
+  in it ([#36](https://github.com/solomonsealed/geodesy-go/issues/36)). It
+  used to be read as the projection that `proj` and `cct` set up. No string
+  that PROJ writes for a CRS in its database changes. These do:
+  - `+proj=lcc` with `+lat_1` and neither `+lat_0` nor `+lat_2` has 0 for
+    both. They used to be `+lat_1`, 3,560 km away for `+lat_1=33`.
+  - The sign of `+lat_ts` gives the pole of a polar `+proj=stere`, also
+    against `+lat_0`: `+lat_0=-90 +lat_ts=70` is at the North Pole.
+  - `+datum` brings its own ellipsoid, also beside another `+ellps`. Beside
+    either, `+f`, `+es` and `+e` are ignored, and so is `+rf` beside an
+    `+ellps` that PROJ defines by its semi-minor axis, such as `clrk66`.
+    `+a` beside `+datum=NAD27` keeps the datum's flattening.
+  - A string without an ellipsoid is on WGS 84, not GRS 1980: 0.1 mm in a
+    northing.
+  - `Forward` and `Inverse` fail with `ErrInvalidProjection` for `+proj=utm`
+    without `+zone`, for a polar `+proj=stere` with both `+lat_ts` and a `+k_0`
+    other than 1, and for `+proj=cea` with a `+k_0` above 1.
+  - An ellipsoid's shape without its size is an error, such as `+f=0` without
+    `+a`, `+ellps` or `+datum`. So is a `+datum` that PROJ does not know, also
+    beside `+ellps`. `proj` refuses both too.
+
+  For the coordinates of `proj`, give `+lat_0` the value of `+lat_1`, and the
+  ellipsoid as `+a` with its shape.
 - A scale factor in WKT2 and PROJJSON is multiplied by its unit, as in PROJ
   ([#32](https://github.com/solomonsealed/geodesy-go/issues/32)). The unit
   used to be ignored, so a factor of 999600 parts per million put every point
