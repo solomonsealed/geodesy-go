@@ -44,6 +44,12 @@ The changes to `projgrid` are released as `projgrid/v0.1.1`.
     grid reads.
 
   The other vertical grids on the CDN read as before.
+- A compound WKT whose horizontal CRS is invalid returns the error of that CRS,
+  not `ErrUnsupported`
+  ([#27](https://github.com/solomonsealed/geodesy-go/issues/27)). A compound
+  PROJJSON does so since v0.1.1.
+- A PROJ string with a parameter that is not finite, such as `+x_0=inf`, does
+  not parse ([#23](https://github.com/solomonsealed/geodesy-go/issues/23)).
 - A code that `RegisterCRS` maps to itself, or to a code that leads back to
   it, is an error where it is resolved
   ([#26](https://github.com/solomonsealed/geodesy-go/issues/26)).
@@ -160,7 +166,7 @@ built-in code.
   is refused with an error naming it where the CRS would take it (an
   ellipsoid, prime meridian, unit, parameter or id), and ignored elsewhere.
   A `1e400` semi-major axis or false easting used to give a CRS whose
-  eastings were all infinite, without an error. A compound CRS whose
+  eastings were all infinite, without an error. A compound PROJJSON whose
   horizontal component is invalid now returns that component's error, not
   `ErrUnsupported`.
 
