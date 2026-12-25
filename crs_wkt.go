@@ -465,7 +465,7 @@ func wktVertical(n *wktNode) (datum string, unit float64) {
 
 func geogcsWKT1(n *wktNode) (*CRS, error) {
 	if ext := proj4Extension(n); ext != "" {
-		c, err := ParseProjString(ext)
+		c, err := parseProjString(ext, false)
 		if err != nil {
 			return nil, err
 		}
@@ -494,7 +494,7 @@ func geogcsWKT1(n *wktNode) (*CRS, error) {
 
 func projcsWKT1(n *wktNode) (*CRS, error) {
 	if ext := proj4Extension(n); ext != "" {
-		c, err := ParseProjString(ext)
+		c, err := parseProjString(ext, false)
 		if err != nil {
 			return nil, err
 		}

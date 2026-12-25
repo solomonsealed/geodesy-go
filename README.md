@@ -168,6 +168,23 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   South African Lo grids (ESRI:102470). In a PROJ string the first of `+rf`, `+f`,
   `+es`, `+e` and `+b` given decides the shape and `+R` replaces `+a` and
   the shape, as in PROJ, which checks none of what it does not use.
+- **A PROJ string is read as a CRS**, as `cs2cs`, `projinfo` and pyproj read
+  it. `proj` and `cct` take it for a projection, and give other coordinates
+  for a few strings. As a CRS, `+proj=lcc` with `+lat_1` and neither `+lat_0`
+  nor `+lat_2` has 0 for both, and the sign of `+lat_ts` gives the pole of a
+  polar `+proj=stere`. `+datum` brings its own ellipsoid, whatever `+ellps`
+  says. Beside either, `+f`, `+es` and `+e` are ignored, and so is `+rf` beside
+  an `+ellps` that PROJ defines by its semi-minor axis, such as `clrk66`.
+  `+proj=utm` without `+zone`, a polar `+proj=stere` with both `+lat_ts` and a
+  `+k_0` other than 1, and `+proj=cea` with a `+k_0` above 1 fail with
+  `ErrInvalidProjection`. Any other string with a parameter that projections
+  read and its CRS has no place for is read as `proj` reads it, as in PROJ, so
+  `+f`, `+es` and `+e` then count. Such parameters are `+over`, `+lon_wrap`,
+  `+R_A`, `+z_0`, `+lat_0` with `+proj=merc` and `+k_0` with `+proj=laea`, for
+  example. The PROJ string in a WKT1 `EXTENSION["PROJ4"]` is read as a
+  projection too. Two rare combinations are read as `proj` reads them where
+  `cs2cs` does not: `+proj=cea` with both `+k_0` and `+R_A`, and `+proj=ups`
+  with `+a` and an `+es` or `+e` beside `+ellps` or `+datum`.
 - **A scale factor is multiplied by its unit** in WKT2 and PROJJSON, as in
   PROJ. EPSG gives the 1.000007 of EPSG:6996 and EPSG:6997 (San Francisco
   CS13) in parts per million, so both put their whole area within 0.2 m of
