@@ -37,7 +37,10 @@
   changes EPSG:6996 and EPSG:6997 (NAD83(2011) / San Francisco CS13,
   deprecated) read from WKT2 or PROJJSON. EPSG gives their factor of 1.000007
   in parts per million, and they now put their whole area within 0.2 m of the
-  false origin, as in PROJ. EPSG:7131 and EPSG:7132 replace them.
+  false origin, as in PROJ. `Inverse` of the coordinates in existing data now
+  fails with `ErrOutsideDomain`, or, within 17 m of the central meridian,
+  gives a wrong position without an error, as in PROJ. The definitions of
+  EPSG:7131 and EPSG:7132, which replace the two, read such data as before.
 
 # v0.1.0
 

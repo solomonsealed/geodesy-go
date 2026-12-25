@@ -245,6 +245,32 @@ func TestScaleFactorUnits(t *testing.T) {
 	}
 }
 
+// Existing data in EPSG:6996 hold the coordinates of EPSG:7131, a million
+// times farther from the false origin than the parts per million put them.
+// PROJ 9.7.1 refuses them with EPSG:6996 and reads them with EPSG:7131, whose
+// definition differs in the factor's unit, the conversion's name and the code:
+//
+//	echo "48881.1855 25109.9733" | cs2cs -I -f %.6f EPSG:6318 EPSG:6996
+//	echo "48881.1855 25109.9733" | cs2cs -I -f %.6f EPSG:6318 EPSG:7131
+func TestScaleFactorUnitExistingData(t *testing.T) {
+	const x, y = 48881.1855, 25109.9733
+	crs, err := ParseCRS(sanFranciscoWKT2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lon, lat, err := crs.Inverse(x, y); !errors.Is(err, ErrOutsideDomain) {
+		t.Errorf("EPSG:6996: Inverse(%v, %v) = %v, %v, %v, want ErrOutsideDomain", x, y, lon, lat, err)
+	}
+	crs, err = ParseCRS(strings.NewReplacer(`SCALEUNIT["parts per million",1E-06]`, `SCALEUNIT["unity",1]`,
+		`ID["EPSG",6996]`, `ID["EPSG",7131]`).Replace(sanFranciscoWKT2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lon, lat, err := crs.Inverse(x, y); err != nil || math.Abs(lon+122.44) > 1e-8 || math.Abs(lat-37.76) > 1e-8 {
+		t.Errorf("EPSG:7131: Inverse(%v, %v) = %.9f, %.9f, %v, want -122.44, 37.76", x, y, lon, lat, err)
+	}
+}
+
 // A unit of 0 is refused where the horizontal coordinates depend on it: PROJ
 // 9.9.0 refuses it or builds no transformation. Where they do not, PROJ
 // projects, and the CRS reads: in a vertical CRS, in a bound CRS's
