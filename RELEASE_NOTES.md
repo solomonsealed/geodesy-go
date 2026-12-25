@@ -11,6 +11,17 @@
   eastings were all infinite, without an error. A compound CRS whose
   horizontal component is invalid now returns that component's error, not
   `ErrUnsupported`.
+- An ellipsoid or a scale factor that PROJ refuses no longer projects
+  ([#25](https://github.com/solomonsealed/geodesy-go/issues/25)). A
+  semi-major axis or radius that is not positive, an inverse flattening of
+  1 or less (WKT's and PROJJSON's 0 is still a sphere), a flattening below
+  0 or from 1, a semi-minor axis of 0 or less or above the semi-major one,
+  and a WKT or PROJJSON unit of 0 are errors. A scale factor that is not
+  positive reads, and its transformations fail with `ErrInvalidProjection`,
+  also where the projection sets its own, as UTM does. `+proj=merc
+  +a=-6378137` used to mirror every coordinate, and `+k_0=0` to put every
+  point at the false origin. `+f=0` is now a sphere beside `+ellps`, as in
+  PROJ; it used to be ignored there.
 
 # v0.1.0
 

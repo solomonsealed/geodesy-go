@@ -144,6 +144,16 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   refuses a number that is not finite (those, or `1e400`) where it would
   enter the CRS: an ellipsoid, prime meridian, unit, parameter or id. The
   error names it. PROJ refuses any document with one.
+- **An ellipsoid PROJ does not project with is refused**, by the three
+  parsers: a semi-major axis or radius that is not positive, or a
+  flattening that is not from 0 to below 1 (an inverse flattening of 1 or
+  less, other than the 0 that WKT and PROJJSON give a sphere, or a
+  semi-minor axis above the semi-major one). So is a WKT or PROJJSON unit
+  with a conversion factor of 0. A scale factor that is not positive reads,
+  and its transformations fail with `ErrInvalidProjection`, whatever the
+  projection does with it. In a PROJ string the first of `+rf`, `+f`,
+  `+es`, `+e` and `+b` given decides the shape and `+R` replaces `+a` and
+  the shape, as in PROJ, which checks none of what it does not use.
 - **Errors** wrap `ErrUnsupported`, `ErrOutsideDomain` (a point a
   projection or grid does not cover), `ErrInvalidProjection`,
   `ErrGridNotFound` and `frame.ErrUnknownFrame`, for `errors.Is`.

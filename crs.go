@@ -167,19 +167,26 @@ func newCRS(projName string, ell ellipsoidParams, rf float64, params map[string]
 		c.strs = map[string]string{}
 	}
 	_, c.over = c.params["over"]
+	// PROJ checks the scale factor as it is given, before the projection
+	// is set up, so also where the projection takes no scale factor or
+	// sets its own: "Invalid value for k/k_0: it should be > 0".
+	k0 := 1.0
+	if k, ok := c.params["k_0"]; ok {
+		k0 = k
+	} else if k, ok := c.params["k"]; ok {
+		k0 = k
+	}
+	if !(k0 > 0) {
+		c.err = fmt.Errorf("%w: geodesy: %s: k_0 should be > 0", ErrInvalidProjection, projName)
+	}
 	if projName == "longlat" || projName == "latlong" || projName == "lonlat" || projName == "latlon" {
 		c.projName = "longlat"
 		c.toMeter = 1
 		return c, nil
 	}
-	pp := &projParams{ell: ell, p: c.params, s: c.strs, k0: 1}
+	pp := &projParams{ell: ell, p: c.params, s: c.strs, k0: k0}
 	pp.phi0 = pp.rad("lat_0")
 	pp.lam0 = pp.rad("lon_0")
-	if k, ok := c.params["k_0"]; ok {
-		pp.k0 = k
-	} else if k, ok := c.params["k"]; ok {
-		pp.k0 = k
-	}
 	pp.x0, pp.y0 = c.params["x_0"], c.params["y_0"]
 	c.pp = pp
 	if projName == "ob_tran" {
@@ -195,7 +202,7 @@ func newCRS(projName string, ell ellipsoidParams, rf float64, params map[string]
 	switch {
 	case errors.Is(err, ErrUnsupported):
 		return nil, err
-	case err != nil:
+	case err != nil && c.err == nil:
 		c.err = fmt.Errorf("%w: %v", ErrInvalidProjection, err)
 	}
 	c.proj = p
@@ -329,21 +336,30 @@ func NamedEllipsoid(name string) (a, rf, b float64, ok bool) {
 }
 
 // ellipsoidFromDef builds PROJ's ellipsoid from a semi-major axis and one
-// shape value: rf, f or b, as PROJ's ellps_shape does.
-func ellipsoidFromDef(a, rf, f, b float64) (ellipsoidParams, float64) {
+// shape value: rf, f or b, as PROJ's ellps_shape does. A shape value of 0
+// is one that was not given, and with none given the ellipsoid is a sphere.
+// It reports whether the ellipsoid is one PROJ projects with: a semi-major
+// axis above 0, and a flattening from 0 to below 1, which is an inverse
+// flattening above 1 or a semi-minor axis above 0 and no longer than the
+// semi-major one.
+func ellipsoidFromDef(a, rf, f, b float64) (ell ellipsoidParams, invF float64, ok bool) {
+	if !(a > 0) || math.IsInf(a, 1) {
+		return ellipsoidParams{}, 0, false
+	}
+	flattening := func(f float64) bool { return f > 0 && f < 1 }
 	switch {
 	case rf != 0:
-		return newEllipsoidParams(a, rf), rf
+		return newEllipsoidParams(a, rf), rf, flattening(1 / rf)
 	case f != 0:
 		p := ellipsoidParams{a: a}
 		p.es = 2*f - f*f
-		return finishEllipsoid(p), 1 / f
+		return finishEllipsoid(p), 1 / f, flattening(f)
 	case b != 0 && b != a:
 		ff := (a - b) / a
 		p := ellipsoidParams{a: a, es: 2*ff - ff*ff}
-		return finishEllipsoid(p), 1 / ff
+		return finishEllipsoid(p), 1 / ff, b > 0 && flattening(ff)
 	}
-	return newEllipsoidParams(a, 0), 0
+	return newEllipsoidParams(a, 0), 0, true
 }
 
 func finishEllipsoid(p ellipsoidParams) ellipsoidParams {
@@ -361,6 +377,7 @@ func ParseProjString(s string) (*CRS, error) {
 	var ellps, datum string
 	var a, b, rf, f, r, es, e float64
 	var hasES, hasE bool
+	given := map[string]string{} // +a, +b, +rf, +f and +R, as written
 	ra := false
 	proj := ""
 	toMeter := 1.0
@@ -387,12 +404,16 @@ func ParseProjString(s string) (*CRS, error) {
 			datum = v
 		case "a":
 			a, err = num()
+			given[k] = v
 		case "b":
 			b, err = num()
+			given[k] = v
 		case "rf":
 			rf, err = num()
+			given[k] = v
 		case "f":
 			f, err = num()
+			given[k] = v
 		case "es":
 			hasES = true
 			if es, err = num(); err == nil && !(es >= 0 && es < 1) {
@@ -405,6 +426,7 @@ func ParseProjString(s string) (*CRS, error) {
 			}
 		case "R":
 			r, err = num()
+			given[k] = v
 		case "R_A":
 			ra = true
 		case "R_V", "R_a", "R_g", "R_h", "R_lat_a", "R_lat_g":
@@ -470,13 +492,42 @@ func ParseProjString(s string) (*CRS, error) {
 	} else if ellps == "" && datum != "" {
 		return nil, fmt.Errorf("%w: datum %q", ErrUnsupported, datum)
 	}
+	has := func(k string) bool { _, ok := given[k]; return ok }
+	invalid := func(k string) error {
+		v, ok := given[k]
+		if !ok {
+			return fmt.Errorf("geodesy: PROJ string: invalid ellipsoid")
+		}
+		return fmt.Errorf("geodesy: PROJ string: invalid +%s=%s", k, v)
+	}
 	var ell ellipsoidParams
 	var invF float64
 	switch {
-	case r != 0:
+	case has("R"):
+		// PROJ takes +R for the ellipsoid, and checks nothing else of it.
+		if !(r > 0) {
+			return nil, invalid("R")
+		}
 		ell = newEllipsoidParams(r, 0)
 	default:
-		if ellps == "" && a == 0 {
+		if has("a") && !(a > 0) {
+			return nil, invalid("a")
+		}
+		// PROJ takes the shape from the first of rf, f, es, e and b given,
+		// and checks none after it. +f=0, +es=0 or +e=0 is a sphere; +rf=0
+		// and +b=0 are refused.
+		shape := ""
+		switch {
+		case has("rf"):
+			shape = "rf"
+		case has("f"):
+			shape = "f"
+		case hasES || hasE:
+			shape = "es"
+		case has("b"):
+			shape = "b"
+		}
+		if ellps == "" && !has("a") {
 			ellps = "GRS80" // PROJ's default ellipsoid
 		}
 		if ellps != "" {
@@ -484,26 +535,38 @@ func ParseProjString(s string) (*CRS, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: ellipsoid %q", ErrUnsupported, ellps)
 			}
-			if a == 0 {
+			if !has("a") {
 				a = def[0]
 			}
-			if rf == 0 && f == 0 && b == 0 && !hasES && !hasE {
+			if shape == "" {
 				rf, b = def[1], def[2]
 			}
 		}
-		if a == 0 {
-			a = 6378137
+		switch shape {
+		case "rf":
+			if rf == 0 {
+				return nil, invalid("rf")
+			}
+			f, b = 0, 0
+		case "f":
+			rf, b = 0, 0
+		case "es":
+			// An eccentricity becomes the flattening 1 - sqrt(1 - es),
+			// written without cancellation.
+			if !hasES {
+				es = e * e
+			}
+			rf, f, b = 0, es/(1+math.Sqrt(1-es)), 0
+		case "b":
+			if b == 0 {
+				return nil, invalid("b")
+			}
+			rf, f = 0, 0
 		}
-		// PROJ takes the shape from the first of rf, f, es, e and b given,
-		// and +es=0 or +e=0 is a sphere. An eccentricity becomes the
-		// flattening 1 - sqrt(1 - es), written without cancellation.
-		if hasE && !hasES {
-			es, hasES = e*e, true
+		var ok bool
+		if ell, invF, ok = ellipsoidFromDef(a, rf, f, b); !ok {
+			return nil, invalid(shape)
 		}
-		if hasES && rf == 0 && f == 0 {
-			f, b = es/(1+math.Sqrt(1-es)), 0
-		}
-		ell, invF = ellipsoidFromDef(a, rf, f, b)
 	}
 	if ra && ell.es != 0 {
 		ell, invF = sphereRA(ell), 0

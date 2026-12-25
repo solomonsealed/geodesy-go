@@ -300,7 +300,10 @@ func ellipsoidOf(e map[string]any) (ellipsoidParams, float64, error) {
 			if !ok || b <= 0 || !finite(b) {
 				return ellipsoidParams{}, 0, fmt.Errorf("geodesy: invalid semi-minor axis %v", e["semi_minor_axis"])
 			}
-			ell, inv := ellipsoidFromDef(a, 0, 0, b)
+			ell, inv, ok := ellipsoidFromDef(a, 0, 0, b)
+			if !ok {
+				return ellipsoidParams{}, 0, fmt.Errorf("geodesy: invalid semi-minor axis %v", e["semi_minor_axis"])
+			}
 			return ell, inv, nil
 		}
 		if _, ok := e["inverse_flattening"]; ok {
@@ -308,7 +311,10 @@ func ellipsoidOf(e map[string]any) (ellipsoidParams, float64, error) {
 			if !ok || rf < 0 || !finite(rf) {
 				return ellipsoidParams{}, 0, fmt.Errorf("geodesy: invalid inverse flattening %v", e["inverse_flattening"])
 			}
-			ell, inv := ellipsoidFromDef(a, rf, 0, 0)
+			ell, inv, ok := ellipsoidFromDef(a, rf, 0, 0)
+			if !ok {
+				return ellipsoidParams{}, 0, fmt.Errorf("geodesy: invalid inverse flattening %v", e["inverse_flattening"])
+			}
 			return ell, inv, nil
 		}
 		return ellipsoidParams{}, 0, fmt.Errorf("geodesy: missing semi_minor_axis or inverse_flattening")
@@ -348,7 +354,8 @@ func projjsonLength(v any) (float64, bool) {
 }
 
 // unitFactor returns the conversion factor of a PROJJSON unit (to metres
-// or radians), 0 if unknown. It refuses a non-finite one.
+// or radians), 0 if unknown. It refuses one that is not finite, and one of
+// 0, which converts nothing.
 func unitFactor(u any) (float64, error) {
 	switch x := u.(type) {
 	case string:
@@ -368,7 +375,7 @@ func unitFactor(u any) (float64, error) {
 		}
 	case map[string]any:
 		if f, ok := toFloat(x["conversion_factor"]); ok {
-			if !finite(f) {
+			if !finite(f) || f == 0 {
 				return 0, fmt.Errorf("geodesy: invalid PROJJSON unit %v", x)
 			}
 			return f, nil
