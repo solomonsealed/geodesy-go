@@ -177,9 +177,13 @@ grids, err := projgrid.Open("") // or a directory of PROJ's grid files
   an `+ellps` that PROJ defines by its semi-minor axis, such as `clrk66`.
   `+proj=utm` without `+zone`, a polar `+proj=stere` with both `+lat_ts` and a
   `+k_0` other than 1, and `+proj=cea` with a `+k_0` above 1 fail with
-  `ErrInvalidProjection`. The PROJ string in a WKT1 `EXTENSION["PROJ4"]` is
-  read as a projection, as in PROJ. Two rare combinations are still read as
-  `proj` reads them: `+proj=cea` with both `+k_0` and `+R_A`, and `+proj=ups`
+  `ErrInvalidProjection`. Any other string with a parameter that projections
+  read and its CRS has no place for is read as `proj` reads it, as in PROJ, so
+  `+f`, `+es` and `+e` then count. Such parameters are `+over`, `+lon_wrap`,
+  `+R_A`, `+z_0`, `+lat_0` with `+proj=merc` and `+k_0` with `+proj=laea`, for
+  example. The PROJ string in a WKT1 `EXTENSION["PROJ4"]` is read as a
+  projection too. Two rare combinations are read as `proj` reads them where
+  `cs2cs` does not: `+proj=cea` with both `+k_0` and `+R_A`, and `+proj=ups`
   with `+a` and an `+es` or `+e` beside `+ellps` or `+datum`.
 - **A scale factor is multiplied by its unit** in WKT2 and PROJJSON, as in
   PROJ. EPSG gives the 1.000007 of EPSG:6996 and EPSG:6997 (San Francisco

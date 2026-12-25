@@ -118,7 +118,10 @@ func (c *CRS) Projection() (string, map[string]float64) {
 	return c.projName, out
 }
 
-// String returns the CRS as a PROJ string.
+// String returns the CRS as a PROJ string, without its Datum. ParseProjString
+// reads the same projection in it, but for two scale factors that no PROJ string
+// gives a CRS: one above 1 for +proj=cea, from the EXTENSION["PROJ4"] of WKT1, and
+// one below 0 for +proj=tmerc, from WKT or PROJJSON. Those read with Err() set.
 func (c *CRS) String() string {
 	var b strings.Builder
 	b.WriteString("+proj=" + c.projName)
@@ -403,12 +406,14 @@ func parseProjString(s string, asCRS bool) (*CRS, error) {
 	strs := map[string]string{}
 	var a, b, rf, f, r, es, e float64
 	given := map[string]string{} // the datum and the ellipsoid, as written
-	ra := false
 	proj := ""
 	toMeter := 1.0
-	for _, tok := range strings.Fields(s) {
+	toks := strings.Fields(s)
+	seen := make([]string, 0, len(toks)) // every parameter
+	for _, tok := range toks {
 		tok = strings.TrimPrefix(tok, "+")
 		k, v, hasV := strings.Cut(tok, "=")
+		seen = append(seen, k)
 		num := func() (float64, error) {
 			x, err := parseProjNumber(v)
 			if err != nil {
@@ -451,7 +456,6 @@ func parseProjString(s string, asCRS bool) (*CRS, error) {
 			r, err = num()
 			given[k] = v
 		case "R_A":
-			ra = true
 		case "R_V", "R_a", "R_g", "R_h", "R_lat_a", "R_lat_g":
 			return nil, fmt.Errorf("%w: +%s", ErrUnsupported, k)
 		case "units":
@@ -507,8 +511,7 @@ func parseProjString(s string, asCRS bool) (*CRS, error) {
 		return nil, fmt.Errorf("geodesy: PROJ string without +proj: %q", s)
 	}
 	has := func(k string) bool { _, ok := given[k]; return ok }
-	ra = ra && !has("R") // PROJ reads nothing else beside +R
-	asCRS, refused := settleParams(proj, params, ra, asCRS)
+	asCRS, refused := settleParams(proj, params, seen, asCRS)
 	if len(given) == 0 && asCRS {
 		given["datum"] = "WGS84" // PROJ's default for a CRS
 	} else if len(given) == 0 {
@@ -612,7 +615,7 @@ func parseProjString(s string, asCRS bool) (*CRS, error) {
 			return nil, invalid(shape)
 		}
 	}
-	if ra && ell.es != 0 {
+	if slices.Contains(seen, "R_A") && ell.es != 0 { // with +R, which hides +R_A, it is 0
 		ell, invF = sphereRA(ell), 0
 	}
 	c, err := newCRS(proj, ell, invF, params, strs, toMeter)
@@ -626,17 +629,17 @@ func parseProjString(s string, asCRS bool) (*CRS, error) {
 	return c, nil
 }
 
-// settleParams settles the parameters of a PROJ string, +R_A (ra) among them,
-// that PROJ reads in one way for a CRS (asCRS) and in another for a projection.
-// It fails where PROJ reads no CRS. It reports whether the string is read as a
-// CRS: if it has a parameter that projections read and the CRS has no place
-// for, PROJ projects with the string itself.
-func settleParams(proj string, p map[string]float64, ra, asCRS bool) (bool, error) {
+// settleParams settles the parameters of a PROJ string that PROJ reads in one
+// way for a CRS (asCRS) and in another for a projection. seen names all of
+// them, and p has the numbers. It fails where PROJ reads no CRS. It reports
+// whether the string is read as a CRS: if it has a parameter that projections
+// read and the CRS has no place for, PROJ projects with the string itself.
+func settleParams(proj string, p map[string]float64, seen []string, asCRS bool) (bool, error) {
 	has := func(keys ...string) bool {
-		return slices.ContainsFunc(keys, func(k string) bool { _, ok := p[k]; return ok })
+		return slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(seen, k) })
 	}
 	k0 := scaleFactor(p)
-	extra := !asCRS || has("over", "lon_wrap") || ra && proj != "laea" && proj != "cea"
+	extra := !asCRS || has("over", "lon_wrap", "z_0", "t_0") || has("R_A") && !has("R") && proj != "laea" && proj != "cea"
 	switch proj {
 	case "lcc":
 		// With neither +lat_0 nor +lat_2, a projection is 1SP with +lat_1 for
@@ -665,6 +668,8 @@ func settleParams(proj string, p map[string]float64, ra, asCRS bool) (bool, erro
 			if p["lat_ts"] < 0 {
 				p["lat_0"] = -90
 			}
+		default:
+			settlePole(p)
 		}
 	case "cea", "merc":
 		if proj == "cea" && asCRS && !has("lat_ts") && k0 > 1 {
@@ -675,10 +680,38 @@ func settleParams(proj string, p map[string]float64, ra, asCRS bool) (bool, erro
 		extra = extra || has("lat_0", "k", "k_0")
 	case "aea", "laea", "eqc", "webmerc":
 		extra = extra || has("k", "k_0")
-	case "utm", "ups":
-		extra = extra || has("lat_0", "lon_0", "x_0", "y_0", "k", "k_0") || proj == "ups" && has("south")
+	case "tmerc":
+		extra = extra || has("algo")
+	case "utm":
+		extra = extra || has("lat_0", "lon_0", "x_0", "y_0", "k", "k_0", "algo")
+	case "ups":
+		extra = extra || has("lat_0", "lon_0", "x_0", "y_0", "k", "k_0", "south")
+	case "longlat", "latlong", "lonlat", "latlon":
+		extra = extra || has("lat_0", "lon_0", "x_0", "y_0", "k", "k_0") || has("to_meter") && !has("units")
+	case "ob_tran":
+		extra = !asCRS // its CRS has a place for any parameter
 	}
 	return !extra, nil
+}
+
+// settlePole writes the parameters of a polar stereographic projection with
+// +lat_ts so that a CRS with them projects the same, for String. The projection
+// has the pole of +lat_0, whatever the sign of +lat_ts, and ignores +k_0 unless
+// +lat_ts is a pole.
+func settlePole(p map[string]float64) {
+	if math.Abs(math.Abs(p["lat_ts"])*degToRad-halfPi) < eps10 {
+		p["lat_ts"] = p["lat_0"]
+		return
+	}
+	if k0 := scaleFactor(p); k0 > 0 && k0 != 1 {
+		delete(p, "k")
+		delete(p, "k_0")
+	}
+	if p["lat_ts"] != 0 {
+		p["lat_ts"] = math.Copysign(p["lat_ts"], p["lat_0"])
+	} else if _, ok := p["z_0"]; !ok && p["lat_0"] < 0 {
+		p["z_0"] = 0 // 0 has no sign, but with +z_0 PROJ keeps the string as it is
+	}
 }
 
 // sphereRA is the sphere of the ellipsoid's area (PROJ's R_A).

@@ -63,8 +63,8 @@ func TestProjStringEccentricity(t *testing.T) {
 }
 
 // Eccentricities PROJ 9.7.1 refuses ("Invalid value for an argument"), a datum
-// it does not know, and the spherifications other than R_A, which this package
-// does not implement.
+// it does not know, an ellipsoid and a datum without a name, and the
+// spherifications other than R_A, which this package does not implement.
 func TestProjStringEllipsoidRefused(t *testing.T) {
 	for _, def := range []string{
 		"+proj=merc +a=6378137 +es=1",
@@ -78,6 +78,8 @@ func TestProjStringEllipsoidRefused(t *testing.T) {
 	}
 	for _, def := range []string{
 		"+proj=merc +ellps=WGS84 +datum=foo",
+		"+proj=merc +ellps=",
+		"+proj=merc +datum=",
 		"+proj=merc +ellps=WGS84 +R_V",
 		"+proj=merc +ellps=WGS84 +R_a",
 		"+proj=merc +ellps=WGS84 +R_g",

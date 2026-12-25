@@ -41,7 +41,8 @@
   projects, as in PROJ (ESRI:102470, a South African Lo grid). `+proj=merc
   +a=-6378137` used to mirror every coordinate, and `+k_0=0` to put every
   point at the false origin. `+f=0` is now a sphere beside `+b`, as in PROJ;
-  it used to be ignored there.
+  it used to be ignored there. Beside `+ellps` and `+datum` that holds only for
+  strings that are read as `proj` reads them (see the next note).
 - A PROJ string is read as the CRS that `cs2cs`, `projinfo` and pyproj read
   in it ([#36](https://github.com/solomonsealed/geodesy-go/issues/36)). It
   used to be read as the projection that `proj` and `cct` set up. No string
@@ -55,16 +56,38 @@
     `+ellps` that PROJ defines by its semi-minor axis, such as `clrk66`.
     `+a` beside `+datum=NAD27` keeps the datum's flattening.
   - A string without an ellipsoid is on WGS 84, not GRS 1980: 0.1 mm in a
-    northing.
+    northing. Its `Datum` is `World Geodetic System 1984`, not empty, so
+    `NewTransformer` takes it to a WGS 84 CRS without a shift, as `cs2cs`
+    does. It used to fail with `ErrUnsupported`.
   - `Forward` and `Inverse` fail with `ErrInvalidProjection` for `+proj=utm`
     without `+zone`, for a polar `+proj=stere` with both `+lat_ts` and a `+k_0`
     other than 1, and for `+proj=cea` with a `+k_0` above 1.
-  - An ellipsoid's shape without its size is an error, such as `+f=0` without
-    `+a`, `+ellps` or `+datum`. So is a `+datum` that PROJ does not know, also
-    beside `+ellps`. `proj` refuses both too.
+  - An ellipsoid's shape without its size does not parse, such as `+f=0`
+    without `+a`, `+ellps` or `+datum`. That error wraps no sentinel. A
+    `+datum` that PROJ does not know beside `+ellps`, and a `+ellps` or
+    `+datum` without a value, are refused with `ErrUnsupported`. `proj`
+    refuses all of these too.
 
-  For the coordinates of `proj`, give `+lat_0` the value of `+lat_1`, and the
-  ellipsoid as `+a` with its shape.
+  A string with a parameter that projections read and its CRS has no place for
+  is still read as `proj` reads it, as in PROJ. Such parameters are `+over`,
+  `+lon_wrap`, `+R_A`, `+z_0`, `+lat_0` with `+proj=merc` and `+k_0` with
+  `+proj=laea`, for example. The PROJ string in a WKT1 `EXTENSION["PROJ4"]` is
+  still read as a projection too. In both, `+a` beside an ellipsoid that PROJ
+  defines by its semi-minor axis now keeps the flattening, and `+f=0` beside
+  `+ellps` or `+datum`, which v0.1.1 ignored, is a sphere. What fails or does
+  not parse above does so there too, except that in an `EXTENSION` a polar
+  `+proj=stere` with `+lat_ts` and `+k_0`, and `+proj=cea` with a `+k_0` above
+  1, still project.
+
+  `String` and `Projection` now give a polar `+proj=stere` that is read as a
+  projection a `+lat_ts` on the side of its pole, and no `+k_0` that it ignores.
+  So its string is read back as the same CRS. PROJ has no such string for
+  `+proj=cea` with a `+k_0` above 1: the one that `String` gives fails.
+
+  For the coordinates of `proj`, give `+lat_0` the value of `+lat_1`, `+lat_ts`
+  the sign of `+lat_0`, and the ellipsoid as `+a` with its shape. For the
+  strings that now fail, give `+zone`, or leave out the `+k_0` that a polar
+  `+proj=stere` ignored. There is no such string for `+proj=cea`.
 - A scale factor in WKT2 and PROJJSON is multiplied by its unit, as in PROJ
   ([#32](https://github.com/solomonsealed/geodesy-go/issues/32)). The unit
   used to be ignored, so a factor of 999600 parts per million put every point
