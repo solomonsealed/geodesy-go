@@ -219,6 +219,11 @@ func ParseWKT(s string) (*CRS, error) {
 	if v.node == nil {
 		return nil, fmt.Errorf("geodesy: invalid WKT: not a CRS")
 	}
+	for _, n := range []*wktNode{v.node, vert} {
+		if u := zeroUnit(n); u != nil {
+			return nil, fmt.Errorf("geodesy: invalid WKT unit %q: a conversion factor of 0", u.str(0))
+		}
+	}
 	c, err := crsFromWKT(v.node)
 	if err != nil {
 		return nil, err
@@ -295,7 +300,10 @@ func wktEllipsoid(n *wktNode) (ellipsoidParams, float64, error) {
 			a *= f
 		}
 	}
-	ell, inv := ellipsoidFromDef(a, rf, 0, 0)
+	ell, inv, ok := ellipsoidFromDef(a, rf, 0, 0)
+	if !ok {
+		return ellipsoidParams{}, 0, fmt.Errorf("geodesy: invalid WKT ellipsoid")
+	}
 	return ell, inv, nil
 }
 
@@ -313,6 +321,27 @@ func wktGreenwich(n *wktNode) error {
 	}
 	if lon != 0 {
 		return fmt.Errorf("%w: prime meridian %q", ErrUnsupported, pm.str(0))
+	}
+	return nil
+}
+
+// zeroUnit returns a unit at or under n whose conversion factor is 0, or
+// nil. Such a unit converts nothing: PROJ reads the CRS and transforms
+// nothing with it. Elsewhere a factor of 0 stands for a unit not given.
+func zeroUnit(n *wktNode) *wktNode {
+	if n == nil {
+		return nil
+	}
+	switch strings.ToUpper(n.key) {
+	case "UNIT", "LENGTHUNIT", "ANGLEUNIT", "SCALEUNIT":
+		if f, ok := n.num(1); ok && f == 0 {
+			return n
+		}
+	}
+	for _, c := range n.children {
+		if u := zeroUnit(c.node); u != nil {
+			return u
+		}
 	}
 	return nil
 }
