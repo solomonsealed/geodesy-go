@@ -1,4 +1,6 @@
-# Unreleased
+# v0.1.2
+
+The changes to `projgrid` are released as `projgrid/v0.1.1`.
 
 ## Fixes
 
@@ -42,20 +44,17 @@
     grid reads.
 
   The other vertical grids on the CDN read as before.
+- A compound WKT whose horizontal CRS is invalid returns the error of that CRS,
+  not `ErrUnsupported`
+  ([#27](https://github.com/solomonsealed/geodesy-go/issues/27)). A compound
+  PROJJSON does so since v0.1.1.
+- A PROJ string with a parameter that is not finite, such as `+x_0=inf`, does
+  not parse ([#23](https://github.com/solomonsealed/geodesy-go/issues/23)).
 - A code that `RegisterCRS` maps to itself, or to a code that leads back to
   it, is an error where it is resolved
   ([#26](https://github.com/solomonsealed/geodesy-go/issues/26)).
   `ParseCRS` and `CRSFromCode` used to end the process with a stack
   overflow.
-- PROJJSON with a bare `NaN`, `Infinity` or `-Infinity` parses
-  ([#19](https://github.com/solomonsealed/geodesy-go/issues/19)). A number
-  that is not finite, one of those or one beyond float64 such as `1e400`,
-  is refused with an error naming it where the CRS would take it (an
-  ellipsoid, prime meridian, unit, parameter or id), and ignored elsewhere.
-  A `1e400` semi-major axis or false easting used to give a CRS whose
-  eastings were all infinite, without an error. A compound CRS whose
-  horizontal component is invalid now returns that component's error, not
-  `ErrUnsupported`.
 - A scale factor given with Lambert Conformal Conic (2SP) in WKT or PROJJSON
   is ignored, whatever its value, as in PROJ
   ([#34](https://github.com/solomonsealed/geodesy-go/issues/34)). It used to
@@ -148,6 +147,28 @@
   in feet for metres if the horizontal CRS was in metres. It now reads the CRS
   as it reads the WKT1: NAVD88 heights go through GEOID18, whichever grid the
   CRS names.
+
+## Release verification
+
+The commands are below, under v0.1.0. On commit `f9036fb`, CI passed.
+`projgrid`'s live tests matched PROJ 9.7.1's `cct` and `cs2cs` to 5e-10 m on
+the g2018u0, EGM2008 and HT2 grids and 5.3e-8 m on the survey. `TestCRSCodes`
+matched pyproj 3.8.0 (PROJ 9.8.1, numpy 2.5.4, Python 3.14.7) on every
+built-in code.
+
+# v0.1.1
+
+## Fixes
+
+- PROJJSON with a bare `NaN`, `Infinity` or `-Infinity` parses
+  ([#19](https://github.com/solomonsealed/geodesy-go/issues/19)). A number
+  that is not finite, one of those or one beyond float64 such as `1e400`,
+  is refused with an error naming it where the CRS would take it (an
+  ellipsoid, prime meridian, unit, parameter or id), and ignored elsewhere.
+  A `1e400` semi-major axis or false easting used to give a CRS whose
+  eastings were all infinite, without an error. A compound PROJJSON whose
+  horizontal component is invalid now returns that component's error, not
+  `ErrUnsupported`.
 
 # v0.1.0
 
