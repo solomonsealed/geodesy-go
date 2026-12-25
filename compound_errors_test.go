@@ -158,7 +158,7 @@ func TestCompoundErrors(t *testing.T) {
 					t.Errorf("%s, %s: %v, %v", f.name, name, crs, err)
 					continue
 				}
-				if v == f.vert && crs.VerticalDatum != "North American Vertical Datum 1988" {
+				if crs.VerticalDatum != "North American Vertical Datum 1988" {
 					t.Errorf("%s, %s: vertical datum %q", f.name, name, crs.VerticalDatum)
 				}
 			}

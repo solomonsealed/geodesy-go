@@ -133,6 +133,27 @@ func TestInspectESRI(t *testing.T) {
 	}
 }
 
+// PROJ writes a CRS with a geoid model in WKT2 with its vertical CRS in a
+// BOUNDCRS. This is EPSG:6339+6360, heights in US survey feet on a CRS in
+// metres, with GEOID18 added to its WKT1 as GDAL names a geoid grid there.
+// PROJ 9.7.1 writes it so (without the usage):
+//
+//	projinfo -o WKT2:2019 --single-line -q "$(projinfo -o WKT1_GDAL --single-line -q EPSG:6339+6360 |
+//		sed 's/1988",2005,/&EXTENSION["PROJ4_GRIDS","us_noaa_g2018u0.tif"],/')"
+func TestInspectBoundVertical(t *testing.T) {
+	const bound = `COMPOUNDCRS["NAD83(2011) / UTM zone 10N + NAVD88 height (ftUS)",PROJCRS["NAD83(2011) / UTM zone 10N",BASEGEOGCRS["NAD83(2011)",DATUM["NAD83 (National Spatial Reference System 2011)",ELLIPSOID["GRS 1980",6378137,298.257222101,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",6318]],CONVERSION["UTM zone 10N",METHOD["Transverse Mercator",ID["EPSG",9807]],PARAMETER["Latitude of natural origin",0,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8801]],PARAMETER["Longitude of natural origin",-123,ANGLEUNIT["degree",0.0174532925199433],ID["EPSG",8802]],PARAMETER["Scale factor at natural origin",0.9996,SCALEUNIT["unity",1],ID["EPSG",8805]],PARAMETER["False easting",500000,LENGTHUNIT["metre",1],ID["EPSG",8806]],PARAMETER["False northing",0,LENGTHUNIT["metre",1],ID["EPSG",8807]]],CS[Cartesian,2],AXIS["easting",east,ORDER[1],LENGTHUNIT["metre",1]],AXIS["northing",north,ORDER[2],LENGTHUNIT["metre",1]],ID["EPSG",6339]],BOUNDCRS[SOURCECRS[VERTCRS["NAVD88 height (ftUS)",VDATUM["North American Vertical Datum 1988"],CS[vertical,1],AXIS["gravity-related height",up,LENGTHUNIT["US survey foot",0.304800609601219]],ID["EPSG",6360]]],TARGETCRS[GEOGCRS["NAD83(2011)",DATUM["NAD83 (National Spatial Reference System 2011)",ELLIPSOID["GRS 1980",6378137,298.257222101,LENGTHUNIT["metre",1]],ANCHOREPOCH[2010]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,3],AXIS["geodetic latitude (Lat)",north,ORDER[1],ANGLEUNIT["degree",0.0174532925199433]],AXIS["geodetic longitude (Lon)",east,ORDER[2],ANGLEUNIT["degree",0.0174532925199433]],AXIS["ellipsoidal height (h)",up,ORDER[3],LENGTHUNIT["metre",1]],ID["EPSG",6319]]],ABRIDGEDTRANSFORMATION["NAVD88 height to NAD83(2011) ellipsoidal height",METHOD["GravityRelatedHeight to Geographic3D"],PARAMETERFILE["Geoid (height correction) model file","us_noaa_g2018u0.tif",ID["EPSG",8666]]]]]`
+	for _, o := range []*Overrides{nil, {Datum: NAD83_2011}, {Vertical: NAVD88}} {
+		s, err := Inspect(bound, o)
+		if err != nil {
+			t.Errorf("with %+v: %v", o, err)
+			continue
+		}
+		if s.Datum != NAD83_2011 || s.Vertical != NAVD88 || s.ZToMetre != 0.304800609601219 || len(s.Assumed) != 0 {
+			t.Errorf("with %+v: got %+v, want NAD83(2011), NAVD88 and US survey feet, assuming nothing", o, s)
+		}
+	}
+}
+
 // The datums Inspect once placed by their EPSG codes, by the names PROJ
 // 9.7.1 gives them, which geodesy.ParseWKT reads WKT's spellings of as:
 //

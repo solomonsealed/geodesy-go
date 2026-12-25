@@ -53,6 +53,14 @@
   fails with `ErrOutsideDomain`, or, within 17 m of the central meridian,
   gives a wrong position without an error, as in PROJ. The definitions of
   EPSG:7131 and EPSG:7132, which replace the two, read such data as before.
+- A WKT2 compound CRS with a geoid model gives its `VerticalDatum` and
+  `VerticalUnits`, as its WKT1 and PROJJSON do
+  ([#38](https://github.com/solomonsealed/geodesy-go/issues/38)). PROJ writes
+  its vertical CRS inside a `BOUNDCRS`, and both used to be empty, without an
+  error. `frame.Inspect` refused such a CRS because it had no vertical CRS,
+  and with the vertical datum in `Overrides` took heights in feet for metres
+  if the horizontal CRS was in metres. It now reads the CRS as it reads the
+  WKT1: NAVD88 heights go through GEOID18, whichever grid the CRS names.
 
 # v0.1.0
 

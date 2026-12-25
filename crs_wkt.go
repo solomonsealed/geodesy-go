@@ -234,11 +234,11 @@ func crsFromWKT(n *wktNode) (*CRS, error) {
 	key := strings.ToUpper(n.key)
 	switch key {
 	case "BOUNDCRS":
-		src := n.node("SOURCECRS")
-		if src == nil || len(src.children) == 0 || src.children[0].node == nil {
+		src := boundSource(n)
+		if src == nil {
 			return nil, fmt.Errorf("geodesy: WKT BOUNDCRS without SOURCECRS")
 		}
-		return crsFromWKT(src.children[0].node)
+		return crsFromWKT(src)
 	case "COMPOUNDCRS", "COMPD_CS":
 		var failed componentErrors
 		for _, c := range n.children {
@@ -268,6 +268,15 @@ func crsFromWKT(n *wktNode) (*CRS, error) {
 		return geogcrsWKT2(n)
 	}
 	return nil, otherKind("WKT " + n.key)
+}
+
+// boundSource returns the CRS node in the SOURCECRS of a BOUNDCRS: nil if it
+// has none.
+func boundSource(n *wktNode) *wktNode {
+	if src := n.node("SOURCECRS"); src != nil && len(src.children) > 0 {
+		return src.children[0].node
+	}
+	return nil
 }
 
 // otherKind is the error for a WKT node or a PROJJSON type that is not a
@@ -435,11 +444,16 @@ func esriStyle(n *wktNode) bool {
 }
 
 // wktVertical returns the datum name and the unit (metres) of a vertical
-// CRS node: "" and 0 for other nodes, and for what it does not give. WKT1
-// puts the unit on the CRS, WKT2 on its axis or after it. A unit of 0 is
-// one not given: the horizontal coordinates do not depend on it.
+// CRS node, or of the one that a BOUNDCRS binds to a geoid model: "" and 0
+// for other nodes, and for what it does not give. WKT1 puts the unit on the
+// CRS, WKT2 on its axis or after it. A unit of 0 is one not given: the
+// horizontal coordinates do not depend on it.
 func wktVertical(n *wktNode) (datum string, unit float64) {
 	switch strings.ToUpper(n.key) {
+	case "BOUNDCRS":
+		if src := boundSource(n); src != nil {
+			return wktVertical(src)
+		}
 	case "VERT_CS", "VERTCS", "VERTCRS", "VERTICALCRS":
 		if d := n.find("VERT_DATUM", "VDATUM", "VERTICALDATUM", "VRF", "ENSEMBLE"); d != nil {
 			datum = datumName(d.str(0), esriStyle(n))
