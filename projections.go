@@ -565,7 +565,7 @@ func (s *stere) inv(x, y float64) (float64, float64, bool) {
 			if rho == 0 {
 				phiL = math.Asin(cosphi * s.sinX1)
 			} else {
-				phiL = math.Asin(cosphi*s.sinX1 + (y * sinphi * s.cosX1 / rho))
+				phiL = aasin(cosphi*s.sinX1 + (y * sinphi * s.cosX1 / rho))
 			}
 			tp = math.Tan(.5 * (halfPi + phiL))
 			x *= sinphi
@@ -614,7 +614,7 @@ func (s *stere) inv(x, y float64) (float64, float64, bool) {
 		if math.Abs(rh) <= eps10 {
 			phi = s.pp.phi0
 		} else {
-			phi = math.Asin(cosc*s.sinX1 + y*sinc*s.cosX1/rh)
+			phi = aasin(cosc*s.sinX1 + y*sinc*s.cosX1/rh)
 		}
 		c = cosc - s.sinX1*math.Sin(phi)
 		if c != 0 || x != 0 {
@@ -698,7 +698,7 @@ func (s *sterea) inv(x, y float64) (float64, float64, bool) {
 	if rho := math.Hypot(x, y); rho != 0 {
 		c := 2. * math.Atan2(rho, s.r2)
 		sinc, cosc := math.Sin(c), math.Cos(c)
-		phi = math.Asin(cosc*s.sinc0 + y*sinc*s.cosc0/rho)
+		phi = aasin(cosc*s.sinc0 + y*sinc*s.cosc0/rho)
 		lam = math.Atan2(x*sinc, rho*s.cosc0*cosc-y*s.sinc0*sinc)
 	} else {
 		phi, lam = s.phic0, 0
@@ -1015,7 +1015,7 @@ func (l *laea) inv(x, y float64) (float64, float64, bool) {
 				ab = -ab
 			}
 		}
-		return math.Atan2(x, y), l.auth.inverse(math.Asin(ab), e), true
+		return math.Atan2(x, y), l.auth.inverse(aasin(ab), e), true
 	}
 	rh := math.Hypot(x, y)
 	phi := rh * .5
@@ -1040,7 +1040,7 @@ func (l *laea) inv(x, y float64) (float64, float64, bool) {
 		if math.Abs(rh) <= eps10 {
 			phi = l.pp.phi0
 		} else {
-			phi = math.Asin(cosz*l.sinb1 + y*sinz*l.cosb1/rh)
+			phi = aasin(cosz*l.sinb1 + y*sinz*l.cosb1/rh)
 		}
 		x *= sinz * l.cosb1
 		y = (cosz - math.Sin(phi)*l.sinb1) * rh
@@ -1232,7 +1232,7 @@ func (c *cea) fwd(lam, phi float64) (float64, float64, bool) {
 func (c *cea) inv(x, y float64) (float64, float64, bool) {
 	k0 := c.pp.k0
 	if c.pp.ell.es != 0 {
-		return x / k0, c.auth.inverse(math.Asin(2.*y*k0/c.qp), c.pp.ell), true
+		return x / k0, c.auth.inverse(aasin(2.*y*k0/c.qp), c.pp.ell), true
 	}
 	y *= k0
 	t := math.Abs(y)

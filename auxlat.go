@@ -323,9 +323,11 @@ func adjlon(lon float64) float64 {
 	return lon - math.Pi
 }
 
+// aasin is PROJ's aasin: the arc sine of a value that rounding may have taken
+// past 1, at a pole. Values further past 1 have none.
 func aasin(v float64) float64 {
-	if math.Abs(v) >= 1 {
-		return math.Copysign(math.Pi/2, v)
+	if a := math.Abs(v); a > 1 && a <= 1+1e-14 {
+		return math.Copysign(halfPi, v)
 	}
 	return math.Asin(v)
 }
