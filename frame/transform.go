@@ -65,7 +65,8 @@ func checkTarget(t Target) error {
 	return nil
 }
 
-// A Box is an area in longitude and latitude, in degrees.
+// A Box is an area in longitude and latitude, in degrees. An East below West
+// crosses the antimeridian.
 type Box struct{ West, South, East, North float64 }
 
 // A Transformer moves points from a source's CRS into a target: x and y in
@@ -199,9 +200,8 @@ func (r Rect) Holds(x, y float64) bool {
 }
 
 // reachMargin is metres added around a target box before Reach takes it back
-// to the source. What it covers is far smaller: the boundary bulging between
-// its samples, under a millimetre for a box 100 km across, and heights moving
-// the datum shift, about a millimetre at 4 km.
+// to the source. It covers the boundary bulging between its samples, by up to
+// reachMargin-1, and heights moving the datum shift, about a millimetre at 4 km.
 const reachMargin = 5
 
 // Reach returns a box in the source's CRS that holds every point Point moves
@@ -209,39 +209,97 @@ const reachMargin = 5
 // it is meant for: Reach's margin is 5 m), so that callers can skip the rest
 // without moving them. It takes the box's boundary back to the source, and
 // fails if a position there doesn't come back where it started.
+//
+// Longitudes of a source are taken to be between -180° and 180°. The box has all
+// of them if the target box has a pole in it or crosses the antimeridian. If the
+// source's projection tears the target box apart, as Mercator does in both cases,
+// or has a point of it at infinity, the box has no limits.
 func (t *Transformer) Reach(xmin, ymin, xmax, ymax float64) (Rect, error) {
-	xmin, ymin, xmax, ymax = xmin-reachMargin, ymin-reachMargin, xmax+reachMargin, ymax+reachMargin
-	r := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
-	const n = 64
-	for i := 0; i <= n; i++ {
-		for j := 0; j <= n; j++ {
-			if i != 0 && i != n && j != 0 && j != n {
-				continue
-			}
-			x := xmin + (xmax-xmin)*float64(i)/n
-			y := ymin + (ymax-ymin)*float64(j)/n
-			sx, sy, err := t.back(x, y)
-			if err != nil {
-				return Rect{}, err
-			}
-			lon, lat, err := t.src.CRS.Inverse(sx, sy)
-			if err != nil {
-				return Rect{}, err
-			}
-			lon, lat, err = t.shiftedAt0(lon, lat)
-			if err != nil {
-				return Rect{}, err
-			}
-			zx, zy, err := t.dst.CRS.Forward(lon, lat)
-			if err != nil {
-				return Rect{}, err
-			}
-			if math.Hypot(zx-x, zy-y) > 0.01 {
-				return Rect{}, fmt.Errorf("frame: (%.2f, %.2f) in the target comes back from the source at (%.2f, %.2f)", x, y, zx, zy)
-			}
-			r.MinX, r.MaxX = min(r.MinX, sx), max(r.MaxX, sx)
-			r.MinY, r.MaxY = min(r.MinY, sy), max(r.MaxY, sy)
+	back := func(x, y float64) (float64, float64, error) {
+		sx, sy, err := t.back(x, y)
+		if err != nil {
+			return 0, 0, err
 		}
+		zx, zy, err := t.forth(sx, sy)
+		if err == nil && math.Hypot(zx-x, zy-y) > 0.01 {
+			err = fmt.Errorf("frame: (%.2f, %.2f) in the target comes back from the source at (%.2f, %.2f)", x, y, zx, zy)
+		}
+		return sx, sy, err
+	}
+	box := Rect{xmin - reachMargin, ymin - reachMargin, xmax + reachMargin, ymax + reachMargin}
+	degrees := t.src.CRS.IsGeographic() || t.src.CRS.IsRotated()
+	r, err := outline(box, 64, reachMargin-1, degrees, back, t.forth)
+	if err == nil && degrees && (r.MinX < -180 || r.MaxX > 180) {
+		r.MinX, r.MaxX = math.Inf(-1), math.Inf(1)
+	}
+	return r, err
+}
+
+// outline takes the boundary of a box to another CRS, and returns the box around
+// it there. It starts with n points a side, and adds more until the straight
+// line between two neighbours in the other CRS comes back to within tolerance of
+// the boundary. If one doesn't, however close they are, the other CRS tears the
+// box apart, and the result has no limits. It has none either if the other CRS
+// has a point of the box at infinity: then the boundary runs clockwise there.
+//
+// If the other CRS is in degrees, longitudes go on beyond 180° along the
+// boundary. If they go all around, a pole is in the box: the result goes to it,
+// and has no limits in longitude.
+func outline(box Rect, n int, tolerance float64, degrees bool, to, from func(x, y float64) (float64, float64, error)) (Rect, error) {
+	type point struct{ x, y, u, v float64 } // in the box's CRS and in the other
+	var first, last point
+	var r Rect
+	area := 0.0 // twice that within the boundary in the other CRS
+	// walk goes along the boundary from a point to the next one, and returns that.
+	var walk func(a, b point) (point, bool)
+	walk = func(a, b point) (point, bool) {
+		if degrees {
+			b.u += 360 * math.Round((a.u-b.u)/360)
+		}
+		m := point{x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}
+		x, y, err := from((a.u+b.u)/2, (a.v+b.v)/2)
+		if err == nil && math.Hypot(x-m.x, y-m.y) <= tolerance {
+			r.MinX, r.MaxX = min(r.MinX, b.u), max(r.MaxX, b.u)
+			r.MinY, r.MaxY = min(r.MinY, b.v), max(r.MaxY, b.v)
+			area += (a.u - b.u) * (a.v + b.v - 2*first.v)
+			return b, true
+		}
+		if !(math.Hypot(b.x-a.x, b.y-a.y) >= tolerance) {
+			return b, false
+		}
+		if m.u, m.v, err = to(m.x, m.y); err != nil {
+			return b, false
+		}
+		m, ok := walk(a, m)
+		if !ok {
+			return b, false
+		}
+		return walk(m, b)
+	}
+	torn := false
+	for k := range 4*n + 1 {
+		// Along the bottom, up the right side, back along the top, and down.
+		i, j := max(0, min(k, n, 3*n-k)), max(0, min(k-n, n, 4*n-k))
+		p := point{x: box.MinX + (box.MaxX-box.MinX)*float64(i)/float64(n), y: box.MinY + (box.MaxY-box.MinY)*float64(j)/float64(n)}
+		var err error
+		if p.u, p.v, err = to(p.x, p.y); err != nil {
+			return Rect{}, err
+		}
+		if k == 0 {
+			first, last, r = p, p, Rect{p.u, p.v, p.u, p.v}
+			continue
+		}
+		var ok bool
+		last, ok = walk(last, p)
+		torn = torn || !ok
+	}
+	switch {
+	case torn || !degrees && area < 0:
+		r = Rect{math.Inf(-1), math.Inf(-1), math.Inf(1), math.Inf(1)}
+	case last.u > first.u: // to the east around the north pole
+		r.MinX, r.MaxX, r.MaxY = math.Inf(-1), math.Inf(1), 90
+	case last.u < first.u: // to the west around the south pole
+		r.MinX, r.MaxX, r.MinY = math.Inf(-1), math.Inf(1), -90
 	}
 	return r, nil
 }
@@ -263,6 +321,19 @@ func (t *Transformer) back(x, y float64) (float64, float64, error) {
 		slon, slat = slon-(glon-lon), slat-(glat-lat)
 	}
 	return t.src.CRS.Forward(slon, slat)
+}
+
+// forth takes a position in the source's CRS to the target, at height 0.
+func (t *Transformer) forth(sx, sy float64) (float64, float64, error) {
+	lon, lat, err := t.src.CRS.Inverse(sx, sy)
+	if err != nil {
+		return 0, 0, err
+	}
+	lon, lat, err = t.shiftedAt0(lon, lat)
+	if err != nil {
+		return 0, 0, err
+	}
+	return t.dst.CRS.Forward(lon, lat)
 }
 
 // shiftedAt0 moves a position in the source's datum, at ellipsoidal height
@@ -312,26 +383,27 @@ func DatumShift(d Datum, crs *geodesy.CRS, lon, lat float64, dst Target) (dx, dy
 	return x1 - x0, y1 - y0, nil
 }
 
-// SourceBox returns the longitude and latitude box of a box in a CRS,
-// densified along its edges. It ignores the datum shift, which is metres:
-// callers that select by it add a margin.
+// SourceBox returns the longitude and latitude box of a box in a CRS, to within
+// a metre. A box with a pole in it has all longitudes. SourceBox ignores the
+// datum shift, which is metres too: callers that select by it add a margin.
 func SourceBox(crs *geodesy.CRS, minX, minY, maxX, maxY float64) (Box, error) {
-	b := Box{West: math.Inf(1), South: math.Inf(1), East: math.Inf(-1), North: math.Inf(-1)}
-	const n = 16
-	for i := 0; i <= n; i++ {
-		for j := 0; j <= n; j++ {
-			if i != 0 && i != n && j != 0 && j != n {
-				continue
-			}
-			x := minX + (maxX-minX)*float64(i)/n
-			y := minY + (maxY-minY)*float64(j)/n
-			lon, lat, err := crs.Inverse(x, y)
-			if err != nil {
-				return Box{}, err
-			}
-			b.West, b.East = min(b.West, lon), max(b.East, lon)
-			b.South, b.North = min(b.South, lat), max(b.North, lat)
-		}
+	metre := 1 / math.Abs(crs.Units())
+	if crs.IsRotated() {
+		metre = 1e-5 // degrees
+	}
+	r, err := outline(Rect{minX, minY, maxX, maxY}, 16, metre, true, crs.Inverse, crs.Forward)
+	if err != nil {
+		return Box{}, err
+	}
+	b := Box{West: r.MinX, South: r.MinY, East: r.MaxX, North: r.MaxY}
+	switch {
+	case math.IsInf(b.West, 0), !crs.IsGeographic() && b.East-b.West > 360-1e-9:
+		b = Box{West: -180, South: max(b.South, -90), East: 180, North: min(b.North, 90)}
+	case crs.IsGeographic(): // in the longitudes it is given in
+	case b.West < -180:
+		b.West += 360
+	case b.East > 180:
+		b.East -= 360
 	}
 	return b, nil
 }
