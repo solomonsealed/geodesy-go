@@ -265,13 +265,17 @@ func (c *CRS) Forward(lon, lat float64) (float64, float64, error) {
 }
 
 // Inverse transforms the CRS's coordinates to its geographic coordinates
-// (degrees).
+// (degrees). Infinite coordinates, which PROJ gives a point that it could not
+// transform, wrap ErrOutsideDomain. Geographic CRSs return them as they are.
 func (c *CRS) Inverse(x, y float64) (float64, float64, error) {
 	if c.err != nil {
 		return 0, 0, c.err
 	}
 	if c.IsGeographic() {
 		return x, y, nil
+	}
+	if math.IsInf(x, 0) || math.IsInf(y, 0) { // where many formulas have a limit, a pole say
+		return 0, 0, fmt.Errorf("%w: (%v, %v)", ErrOutsideDomain, x, y)
 	}
 	var lam, phi float64
 	if c.rot != nil {
