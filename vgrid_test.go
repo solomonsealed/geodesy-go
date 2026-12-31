@@ -412,6 +412,48 @@ func TestNewVerticalGrid(t *testing.T) {
 	}
 }
 
+// An infinite coordinate, which PROJ gives a point that it could not transform,
+// is outside every grid, and so is NaN. Go converts the column NaN to an integer
+// that depends on the platform: in wasm and on arm64 to 0, which is one (issue
+// #70). PROJ 9.9.0's vgridshift fails for the infinite ones too ("Invalid
+// longitude").
+func TestInfiniteCoordinates(t *testing.T) {
+	world, err := geo.NewVerticalGrid(-180, -90, 10, 10, 36, 19, make([]float32, 36*19))
+	if err != nil {
+		t.Fatal(err)
+	}
+	region, err := geo.NewVerticalGrid(0, 0, 10, 10, 9, 9, make([]float32, 81))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inf, nan := math.Inf(1), math.NaN()
+	for _, p := range [][2]float64{{inf, 45}, {-inf, 45}, {nan, 45}, {inf, 90}, {45, inf}, {45, -inf}, {45, nan}, {inf, inf}, {nan, nan}} {
+		for name, g := range map[string]*geo.VerticalGrid{"world": world, "region": region} {
+			if v, err := g.Value(p[0], p[1]); !errors.Is(err, geo.ErrOutsideDomain) {
+				t.Errorf("%s: Value(%v, %v) = %v, %v, want ErrOutsideDomain", name, p[0], p[1], v, err)
+			}
+		}
+		shift := &geo.VerticalShift{Grids: []*geo.VerticalGrid{region, world}, Multiplier: 1}
+		if z, err := shift.Forward(p[0], p[1], 100); !errors.Is(err, geo.ErrOutsideDomain) {
+			t.Errorf("Forward(%v, %v, 100) = %v, %v, want ErrOutsideDomain", p[0], p[1], z, err)
+		}
+		if math.Abs(p[0]) <= 180 {
+			continue
+		}
+		area := &geo.VerticalGridOptions{West: p[0], South: 1, East: p[0], North: 2}
+		if c0, c1, _, _ := area.Window(-180, -90, 10, 10, 36, 19); c0 < c1 {
+			t.Errorf("the window at %v has the columns [%v, %v) of the world, want none", p[0], c0, c1)
+		}
+	}
+	// Without limits in longitude, a window has every column.
+	area := &geo.VerticalGridOptions{West: -inf, South: 1, East: inf, North: 2}
+	for _, c := range [][2]float64{{-180, 36}, {0, 9}} {
+		if c0, c1, _, _ := area.Window(c[0], -90, 10, 10, int(c[1]), 19); c0 != 0 || c1 != int(c[1]) {
+			t.Errorf("the window without limits has the columns [%v, %v) from %v°, want all %v", c0, c1, c[0], c[1])
+		}
+	}
+}
+
 // A GridMap gives its grids whole, and refuses names it does not have.
 func TestGridMap(t *testing.T) {
 	ctx := context.Background()

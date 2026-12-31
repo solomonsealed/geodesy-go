@@ -152,6 +152,9 @@ func (o *VerticalGridOptions) Window(lon0, lat0, dlon, dlat float64, width, heig
 	}
 	span := func(a, b, origin, res float64, n int) (int, int) {
 		i, j := (a-origin)/res, (b-origin)/res
+		if math.IsNaN(i) || math.IsNaN(j) {
+			return n, 0 // no nodes, on every platform
+		}
 		start, stop := math.Floor(math.Min(i, j)), math.Floor(math.Max(i, j))+2
 		return int(math.Max(0, math.Min(start, float64(n)))), int(math.Max(0, math.Min(stop, float64(n))))
 	}
@@ -282,10 +285,12 @@ func (g *VerticalGrid) value(lam, phi, multiplier float64) (float64, error) {
 		x = (lam - 2*math.Pi - g.west) * (1 / g.resX)
 	}
 	y := (phi - g.south) * (1 / g.resY)
-	ix, iy := int(math.Floor(x)), min(int(math.Floor(y)), g.height-1)
-	if ix < 0 || ix >= g.width || iy < 0 {
+	// x is NaN for an infinite longitude. As an integer that is 0 in wasm and on
+	// arm64, and the smallest one on amd64, so it is refused before.
+	if !(x >= 0 && x < float64(g.width) && y >= 0) {
 		return 0, &domainError{lam * radToDeg, phi * radToDeg, "(%v, %v) is outside the vertical grid"}
 	}
+	ix, iy := int(x), min(int(y), g.height-1)
 	x, y = x-float64(ix), y-float64(iy)
 	ix2, iy2 := ix+1, min(iy+1, g.height-1)
 	if ix2 >= g.width {
