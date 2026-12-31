@@ -214,6 +214,30 @@ func (g *VerticalGrid) contains(lam, phi float64) bool {
 	return lam >= g.west && lam <= g.east
 }
 
+// rounding is how far outside a grid a point still has the value at its edge, in
+// radians: 6 µm. The outer nodes of a window can come out 1e-14 inside its area.
+// PROJ allows as much for a latitude beyond a pole (PJ_EPS_LAT).
+const rounding = 1e-12
+
+// snap returns the point of the grid that a point outside it (radians) is within
+// rounding of, if there is one.
+func (g *VerticalGrid) snap(lam, phi float64) (l, p float64, ok bool) {
+	p = min(max(phi, g.south), g.north)
+	if !(math.Abs(p-phi) <= rounding) {
+		return 0, 0, false
+	}
+	if g.fullWorld() {
+		return lam, p, !math.IsNaN(lam)
+	}
+	for _, turn := range [...]float64{0, 2 * math.Pi, -2 * math.Pi} {
+		l = min(max(lam+turn, g.west), g.east)
+		if math.Abs(l-turn-lam) <= rounding {
+			return l, p, true
+		}
+	}
+	return 0, 0, false
+}
+
 // Bounds returns the longitudes and latitudes (degrees) of the grid's
 // outer nodes.
 func (g *VerticalGrid) Bounds() (west, south, east, north float64) {
@@ -223,10 +247,10 @@ func (g *VerticalGrid) Bounds() (west, south, east, north float64) {
 // Value returns the grid's value at a longitude and latitude (degrees),
 // interpolated bilinearly between the four nodes around it as PROJ's
 // vgridshift interpolates (read_vgrid_value): of those with data, weighted
-// by their share. It wraps ErrOutsideDomain outside the grid, or where
-// none of the four has data. In a grid of the whole world, longitudes whole
-// turns apart have the same value, also if its last column repeats its first,
-// where PROJ can be a column off.
+// by their share. It wraps ErrOutsideDomain outside the grid, by more than the
+// 6 µm that allow for rounding, or where none of the four has data. In a grid
+// of the whole world, longitudes whole turns apart have the same value, also
+// if its last column repeats its first, where PROJ can be a column off.
 func (g *VerticalGrid) Value(lon, lat float64) (float64, error) {
 	return g.value(lon*degToRad, lat*degToRad, 1)
 }
@@ -235,7 +259,11 @@ func (g *VerticalGrid) Value(lon, lat float64) (float64, error) {
 // have data in a shift with this multiplier.
 func (g *VerticalGrid) value(lam, phi, multiplier float64) (float64, error) {
 	if math.IsNaN(lam) || math.IsNaN(phi) || !g.contains(lam, phi) {
-		return 0, fmt.Errorf("%w: (%v, %v) is outside the vertical grid", ErrOutsideDomain, lam*radToDeg, phi*radToDeg)
+		l, p, ok := g.snap(lam, phi)
+		if !ok {
+			return 0, fmt.Errorf("%w: (%v, %v) is outside the vertical grid", ErrOutsideDomain, lam*radToDeg, phi*radToDeg)
+		}
+		lam, phi = l, p
 	}
 	x := (lam - g.west) * (1 / g.resX)
 	switch {
@@ -322,6 +350,13 @@ func (s *VerticalShift) shift(lon, lat float64) (float64, error) {
 	for _, g := range s.Grids {
 		if g.contains(lam, phi) {
 			v, err := g.value(lam, phi, s.Multiplier)
+			return s.Multiplier * v, err
+		}
+	}
+	// No grid has the point, but one may end just beside it.
+	for _, g := range s.Grids {
+		if l, p, ok := g.snap(lam, phi); ok {
+			v, err := g.value(l, p, s.Multiplier)
 			return s.Multiplier * v, err
 		}
 	}
