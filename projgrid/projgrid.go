@@ -9,6 +9,7 @@ package projgrid
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -186,9 +187,15 @@ func (s *Source) read(ctx context.Context, g *grid, w window) (*geodesy.Vertical
 	if err != nil {
 		return nil, err
 	}
-	vals, err := nd.Float64s()
-	if err != nil {
-		return nil, fmt.Errorf("projgrid: grid %s: %w", g.name, err)
+	// Most grids hold float32, and a whole one can be large: Float64s would take
+	// twice its memory.
+	pixel := func(i int) float64 { return float64(math.Float32frombits(binary.LittleEndian.Uint32(nd.Data[4*i:]))) }
+	if nd.DataType.Name != "float32" {
+		all, err := nd.Float64s()
+		if err != nil {
+			return nil, fmt.Errorf("projgrid: grid %s: %w", g.name, err)
+		}
+		pixel = func(i int) float64 { return all[i] }
 	}
 	scale, ok := g.img.Scale(g.band)
 	if !ok {
@@ -198,11 +205,12 @@ func (s *Source) read(ctx context.Context, g *grid, w window) (*geodesy.Vertical
 	// PROJ compares nodata as a float32, with the pixel and then with the
 	// value, so a pixel whose value is the nodata value has no data either.
 	nodata, hasNodata := g.img.NoData()
-	values := make([]float32, len(vals))
+	values := make([]float32, nd.Len())
 	for i := range values {
-		v := float32(vals[i])
+		p := pixel(i)
+		v := float32(p)
 		if !hasNodata || v != float32(nodata) {
-			v = float32(vals[i]*scale + offset)
+			v = float32(p*scale + offset)
 		}
 		if hasNodata && v == float32(nodata) {
 			v = float32(math.NaN())

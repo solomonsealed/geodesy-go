@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -436,5 +437,43 @@ func TestVerticalGridLayouts(t *testing.T) {
 		if v, err := g.Value(12, 47); err != nil || math.Abs(v-2) > 1e-9 {
 			t.Errorf("%s: %v, %v at 12°E, 47°N, PROJ 2", tc.name, v, err)
 		}
+	}
+}
+
+// Reading a whole grid allocates the bytes of its file, its pixels, their
+// heights and NewVerticalGrid's copy of those. That is four times the memory of
+// the grid, if the file is not compressed.
+func TestWholeGridAllocated(t *testing.T) {
+	const cols, rows = 1440, 721
+	values := make([]float32, cols*rows)
+	for i := range values {
+		values[i] = float32(i%cols) / 16
+	}
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "world.tif"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	spec := cog.Spec{Width: cols, Height: rows, Bands: 1, DataType: "float32", EPSG: 4326, PixelIsPoint: true, BlockSize: 256, Compress: cog.None,
+		Transform: [6]float64{-180.125, 0.25, 0, 90.125, 0, -0.25}, Overviews: cog.Overviews{Mode: cog.OverviewsNone}}
+	if err := cog.Write(context.Background(), cog.NewFileOutput(f), spec, nodes{cols, values}); err != nil {
+		t.Fatal(err)
+	}
+	src := New(zarr.NewLocalStoreReadOnly(dir))
+	// TotalAlloc counts every byte allocated, and collections do not lower it.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	g, err := src.VerticalGrid(context.Background(), "world.tif", nil)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := g.Value(-180+0.25*700, 47.5); err != nil || math.Abs(v-700./16) > 1e-9 {
+		t.Errorf("%v, %v, want %v", v, err, 700./16)
+	}
+	const size = 4 * cols * rows
+	if allocated := float64(after.TotalAlloc - before.TotalAlloc); allocated > 4.5*size {
+		t.Errorf("%.1f MB allocated for a grid of %.1f MB, %.1f times as much, want at most 4.5", allocated/1e6, size/1e6, allocated/size)
 	}
 }
