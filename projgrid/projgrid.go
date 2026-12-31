@@ -36,6 +36,10 @@ const CDN = "https://cdn.proj.org/"
 //
 // A Source opens a file once and takes it to stay as it is. Make a new Source
 // to read a grid that was replaced.
+//
+// In a Cloudflare Worker, give each request a Source of its own. A request
+// there must not wait for the I/O of another one, or it never gets an answer,
+// and callers who share a read wait for the one who reads.
 type Source struct {
 	st      zarr.Store
 	grids   cache[string, *grid]
