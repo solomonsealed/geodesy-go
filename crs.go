@@ -64,6 +64,20 @@ var ErrUnsupported = errors.New("geodesy: unsupported")
 // cannot transform, and for points a vertical grid does not cover.
 var ErrOutsideDomain = errors.New("geodesy: coordinate outside the projection domain")
 
+// A domainError is the ErrOutsideDomain of one point. It is not formatted until
+// someone reads it: some data has many such points, the corners of a satellite's
+// image say, and most callers only test their errors with errors.Is.
+type domainError struct {
+	x, y   float64
+	format string // the message about the point: "(%v, %v) is outside the vertical grid"
+}
+
+func (e *domainError) Error() string {
+	return fmt.Sprintf("%v: "+e.format, ErrOutsideDomain, e.x, e.y)
+}
+
+func (e *domainError) Unwrap() error { return ErrOutsideDomain }
+
 // ErrInvalidProjection is wrapped by the errors of a CRS whose projection
 // parameters PROJ would not project with (UTM on a sphere, say): as with
 // PROJ, the CRS reads, but transformations fail.
@@ -240,7 +254,7 @@ func (c *CRS) Forward(lon, lat float64) (float64, float64, error) {
 	}
 	lam, phi := lon*degToRad, lat*degToRad
 	if math.Abs(phi)-halfPi > 1e-12 || lam > 10 || lam < -10 || math.IsNaN(lam) || math.IsNaN(phi) {
-		return 0, 0, fmt.Errorf("%w: (%v, %v)", ErrOutsideDomain, lon, lat)
+		return 0, 0, &domainError{lon, lat, "(%v, %v)"}
 	}
 	phi = math.Max(-halfPi, math.Min(halfPi, phi))
 	if !c.over {
@@ -256,7 +270,7 @@ func (c *CRS) Forward(lon, lat float64) (float64, float64, error) {
 	}
 	x, y, ok := c.proj.fwd(lam, phi)
 	if !ok || math.IsInf(x, 0) || math.IsInf(y, 0) || math.IsNaN(x) || math.IsNaN(y) {
-		return 0, 0, fmt.Errorf("%w: (%v, %v)", ErrOutsideDomain, lon, lat)
+		return 0, 0, &domainError{lon, lat, "(%v, %v)"}
 	}
 	fr := 1 / c.toMeter
 	x *= c.ell.a
@@ -275,7 +289,7 @@ func (c *CRS) Inverse(x, y float64) (float64, float64, error) {
 		return x, y, nil
 	}
 	if math.IsInf(x, 0) || math.IsInf(y, 0) { // where many formulas have a limit, a pole say
-		return 0, 0, fmt.Errorf("%w: (%v, %v)", ErrOutsideDomain, x, y)
+		return 0, 0, &domainError{x, y, "(%v, %v)"}
 	}
 	var lam, phi float64
 	if c.rot != nil {
@@ -287,7 +301,7 @@ func (c *CRS) Inverse(x, y float64) (float64, float64, error) {
 		var ok bool
 		lam, phi, ok = c.proj.inv(x*ra, y*ra)
 		if !ok || math.IsNaN(lam) || math.IsNaN(phi) || math.IsInf(lam, 0) {
-			return 0, 0, fmt.Errorf("%w: (%v, %v)", ErrOutsideDomain, x, y)
+			return 0, 0, &domainError{x, y, "(%v, %v)"}
 		}
 	}
 	lam += c.pp.lam0

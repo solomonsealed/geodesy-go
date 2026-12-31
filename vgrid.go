@@ -261,7 +261,7 @@ func (g *VerticalGrid) value(lam, phi, multiplier float64) (float64, error) {
 	if math.IsNaN(lam) || math.IsNaN(phi) || !g.contains(lam, phi) {
 		l, p, ok := g.snap(lam, phi)
 		if !ok {
-			return 0, fmt.Errorf("%w: (%v, %v) is outside the vertical grid", ErrOutsideDomain, lam*radToDeg, phi*radToDeg)
+			return 0, &domainError{lam * radToDeg, phi * radToDeg, "(%v, %v) is outside the vertical grid"}
 		}
 		lam, phi = l, p
 	}
@@ -284,7 +284,7 @@ func (g *VerticalGrid) value(lam, phi, multiplier float64) (float64, error) {
 	y := (phi - g.south) * (1 / g.resY)
 	ix, iy := int(math.Floor(x)), min(int(math.Floor(y)), g.height-1)
 	if ix < 0 || ix >= g.width || iy < 0 {
-		return 0, fmt.Errorf("%w: (%v, %v) is outside the vertical grid", ErrOutsideDomain, lam*radToDeg, phi*radToDeg)
+		return 0, &domainError{lam * radToDeg, phi * radToDeg, "(%v, %v) is outside the vertical grid"}
 	}
 	x, y = x-float64(ix), y-float64(iy)
 	ix2, iy2 := ix+1, min(iy+1, g.height-1)
@@ -312,7 +312,7 @@ func (g *VerticalGrid) value(lam, phi, multiplier float64) (float64, error) {
 	}
 	switch {
 	case valid == 0 || total == 0:
-		return 0, fmt.Errorf("%w: no vertical grid data at (%v, %v)", ErrOutsideDomain, lam*radToDeg, phi*radToDeg)
+		return 0, &domainError{lam * radToDeg, phi * radToDeg, "no vertical grid data at (%v, %v)"}
 	case valid < 4:
 		value /= total
 	}
@@ -360,5 +360,5 @@ func (s *VerticalShift) shift(lon, lat float64) (float64, error) {
 			return s.Multiplier * v, err
 		}
 	}
-	return 0, fmt.Errorf("%w: (%v, %v) is outside the vertical grids", ErrOutsideDomain, lon, lat)
+	return 0, &domainError{lon, lat, "(%v, %v) is outside the vertical grids"}
 }
