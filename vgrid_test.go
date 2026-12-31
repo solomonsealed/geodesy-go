@@ -304,6 +304,70 @@ func TestRepeatedColumns(t *testing.T) {
 	}
 }
 
+// A window has the values of the whole grid at the edges of its area, also where
+// they are on nodes and rounding puts the window's outer nodes 1e-14° inside
+// them. The grid is laid out as PROJ's us_nga_egm08_25.tif, whose spacing has
+// no exact binary value. PROJ reads the whole grid, and has the South Pole:
+//
+//	echo "10 -90 0 0" | PROJ_NETWORK=ON cct -d 6 +proj=vgridshift +grids=us_nga_egm08_25.tif +multiplier=1
+//	#  10.000000   -90.000000  -30.149969        0.0000
+func TestWindowEdges(t *testing.T) {
+	const lon0, lat0, step, width, height = -180.0, 90.0, 0.041666666666666664, 8640, 4321
+	plane := func(lon, lat float64) float64 { return lat + lon/10 }
+	var g *geo.VerticalGrid
+	windows, lost := 0, 0
+	check := func(west, south, east, north float64) {
+		o := &geo.VerticalGridOptions{West: west, South: south, East: east, North: north}
+		c0, c1, r0, r1 := o.Window(lon0, lat0, step, -step, width, height)
+		var values []float32
+		for j := r0; j < r1; j++ {
+			for i := c0; i < c1; i++ {
+				values = append(values, float32(plane(lon0+float64(i)*step, lat0-float64(j)*step)))
+			}
+		}
+		var err error
+		if g, err = geo.NewVerticalGrid(lon0+float64(c0)*step, lat0-float64(r0)*step, step, -step, c1-c0, r1-r0, values); err != nil {
+			t.Fatal(err)
+		}
+		windows++
+		for _, p := range [][2]float64{{west, south}, {east, south}, {west, north}, {east, north}} {
+			if v, err := g.Value(p[0], p[1]); err != nil || math.Abs(v-plane(p[0], p[1])) > 1e-4 {
+				if lost++; lost <= 3 {
+					t.Errorf("%+v: at %v: %v, %v", *o, p, v, err)
+				}
+				break
+			}
+		}
+	}
+	for k := range 600 {
+		check(9.9, -90, 10.1, -89.9+0.1*float64(k))
+	}
+	for i := range 1400 {
+		west, south := float64(i)/4-178, float64(i*7%680)/4-86
+		check(west, south, west+0.5, south+0.25)
+	}
+	if lost > 0 {
+		t.Errorf("%d of %d windows lack a corner of their area", lost, windows)
+	}
+
+	// A point outside by more than rounding still has no value.
+	w, s, e, n := g.Bounds()
+	for _, p := range [][2]float64{{w - 1e-9, s}, {e + 1e-9, s}, {w, s - 1e-9}, {w, n + 1e-9}} {
+		if v, err := g.Value(p[0], p[1]); !errors.Is(err, geo.ErrOutsideDomain) {
+			t.Errorf("at %v, outside %v %v %v %v: %v, %v, want ErrOutsideDomain", p, w, s, e, n, v, err)
+		}
+	}
+	// Of two grids that meet, the one that has the point applies, as in PROJ.
+	south, _ := geo.NewVerticalGrid(0, 40, 10, 10, 2, 2, []float32{1, 1, 1, 1})
+	north, _ := geo.NewVerticalGrid(0, 50, 10, 10, 2, 2, []float32{2, 2, 2, 2})
+	both := geo.VerticalShift{Grids: []*geo.VerticalGrid{south, north}, Multiplier: 1}
+	for lat, want := range map[float64]float64{50: 1, 50 + 1e-12: 2} {
+		if z, err := both.Forward(5, lat, 0); err != nil || z != want {
+			t.Errorf("at %v°N, where two grids meet: %v, %v, want %v", lat, z, err, want)
+		}
+	}
+}
+
 func checkBounds(t *testing.T, g *geo.VerticalGrid, west, south, east, north float64) {
 	t.Helper()
 	w, s, e, n := g.Bounds()
