@@ -15,7 +15,6 @@ import (
 	"math"
 	"net/http"
 	"regexp"
-	"sync"
 	"time"
 
 	geodesy "github.com/solomonsealed/geodesy-go"
@@ -30,15 +29,45 @@ const CDN = "https://cdn.proj.org/"
 
 // A Source reads vertical grids from the GeoTIFF files in a zarr-go store,
 // by their names in it. It keeps the windows it has read, so a window read
-// again costs nothing; they are never evicted. It is a geodesy.GridSource,
-// and safe for concurrent use.
+// again costs nothing; they are never evicted. It also keeps the tiles that it
+// read last, up to 16 MB, so another window in them costs no request. Callers
+// who want the same at the same time share one read. It is a
+// geodesy.GridSource, and safe for concurrent use.
+//
+// A Source opens a file once and takes it to stay as it is. Make a new Source
+// to read a grid that was replaced.
 type Source struct {
-	st    zarr.Store
-	cache sync.Map // name and window -> *geodesy.VerticalGrid
+	st      zarr.Store
+	grids   cache[string, *grid]
+	windows cache[window, *geodesy.VerticalGrid]
+	tiles   cache[window, *zarr.NDArray] // the pixels of whole tiles
 }
 
+// keptBytes is how much a Source keeps of the tiles it has read: 64 tiles of
+// PROJ's grids, which have 256 × 256 pixels of 4 bytes.
+const keptBytes = 16 << 20
+
 // New returns a Source reading grids from st.
-func New(st zarr.Store) *Source { return &Source{st: st} }
+func New(st zarr.Store) *Source {
+	size := func(pixels *zarr.NDArray) int { return len(pixels.Data) }
+	return &Source{st: st, tiles: cache[window, *zarr.NDArray]{limit: keptBytes, size: size}}
+}
+
+// A window is the columns [c0, c1) and the rows [r0, r1) of a grid.
+type window struct {
+	grid           string
+	c0, c1, r0, r1 int
+}
+
+func (w window) String() string { return w.grid } // for the errors of a cache
+
+// A grid is an open file that holds one vertical grid.
+type grid struct {
+	name                   string
+	img                    *geotiff.Image
+	band                   int
+	lon0, lat0, dlon, dlat float64 // the node of the first column and row, and the spacing
+}
 
 // Open returns a Source reading grids from a local directory of PROJ's grid
 // files if dir is not empty, or else from the CDN, with a timeout of a
@@ -79,6 +108,21 @@ func Open(dir string) (*Source, error) {
 // grid the store does not have wraps geodesy.ErrGridNotFound; an area it does
 // not cover wraps geodesy.ErrOutsideDomain.
 func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.VerticalGridOptions) (*geodesy.VerticalGrid, error) {
+	g, err := s.grids.get(ctx, name, func() (*grid, error) { return s.open(ctx, name) })
+	if err != nil {
+		return nil, err
+	}
+	c0, c1, r0, r1 := opts.Window(g.lon0, g.lat0, g.dlon, g.dlat, g.img.Width(), g.img.Height())
+	if c0 >= c1 || r0 >= r1 {
+		return nil, fmt.Errorf("%w: [%v, %v] × [%v, %v] is outside grid %s", geodesy.ErrOutsideDomain, opts.West, opts.East, opts.South, opts.North, name)
+	}
+	w := window{name, c0, c1, r0, r1}
+	return s.windows.get(ctx, w, func() (*geodesy.VerticalGrid, error) { return s.read(ctx, g, w) })
+}
+
+// open opens the file of a grid. It refuses one that it would not read as PROJ
+// does.
+func (s *Source) open(ctx context.Context, name string) (*grid, error) {
 	f, err := geotiff.Open(ctx, s.st, name, nil)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s: %w", geodesy.ErrGridNotFound, name, err)
@@ -129,32 +173,28 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 	if crs.Raster != geokeys.RasterPixelIsPoint && crs.Raster != geokeys.RasterPixelIsArea {
 		lon0, lat0 = gt[0], gt[3]
 	}
-	c0, c1, r0, r1 := opts.Window(lon0, lat0, dlon, dlat, img.Width(), img.Height())
-	if c0 >= c1 || r0 >= r1 {
-		return nil, fmt.Errorf("%w: [%v, %v] × [%v, %v] is outside grid %s", geodesy.ErrOutsideDomain, opts.West, opts.East, opts.South, opts.North, name)
-	}
-	key := fmt.Sprintf("%s|%d|%d|%d|%d", name, c0, c1, r0, r1)
-	if g, ok := s.cache.Load(key); ok {
-		return g.(*geodesy.VerticalGrid), nil
-	}
-	w := geotiff.Window{Col: c0, Row: r0, Width: c1 - c0, Height: r1 - r0}
-	nd, err := img.Read(ctx, w, &geotiff.ReadOptions{Bands: []int{band}})
+	return &grid{name, img, band, lon0, lat0, dlon, dlat}, nil
+}
+
+// read reads a window of a grid.
+func (s *Source) read(ctx context.Context, g *grid, w window) (*geodesy.VerticalGrid, error) {
+	nd, err := s.pixels(ctx, g, w)
 	if err != nil {
-		return nil, fmt.Errorf("projgrid: grid %s: %w", name, err)
+		return nil, err
 	}
 	vals, err := nd.Float64s()
 	if err != nil {
-		return nil, fmt.Errorf("projgrid: grid %s: %w", name, err)
+		return nil, fmt.Errorf("projgrid: grid %s: %w", g.name, err)
 	}
-	scale, ok := img.Scale(band)
+	scale, ok := g.img.Scale(g.band)
 	if !ok {
 		scale = 1
 	}
-	offset, _ := img.Offset(band) // 0 if it has none
+	offset, _ := g.img.Offset(g.band) // 0 if it has none
 	// PROJ compares nodata as a float32, with the pixel and then with the
 	// value, so a pixel whose value is the nodata value has no data either.
-	nodata, hasNodata := img.NoData()
-	values := make([]float32, w.Width*w.Height)
+	nodata, hasNodata := g.img.NoData()
+	values := make([]float32, len(vals))
 	for i := range values {
 		v := float32(vals[i])
 		if !hasNodata || v != float32(nodata) {
@@ -165,12 +205,43 @@ func (s *Source) VerticalGrid(ctx context.Context, name string, opts *geodesy.Ve
 		}
 		values[i] = v
 	}
-	g, err := geodesy.NewVerticalGrid(lon0+float64(c0)*dlon, lat0+float64(r0)*dlat, dlon, dlat, w.Width, w.Height, values)
+	v, err := geodesy.NewVerticalGrid(g.lon0+float64(w.c0)*g.dlon, g.lat0+float64(w.r0)*g.dlat, g.dlon, g.dlat, w.c1-w.c0, w.r1-w.r0, values)
 	if err != nil {
-		return nil, fmt.Errorf("projgrid: grid %s: %w", name, err)
+		return nil, fmt.Errorf("projgrid: grid %s: %w", g.name, err)
 	}
-	actual, _ := s.cache.LoadOrStore(key, g)
-	return actual.(*geodesy.VerticalGrid), nil
+	return v, nil
+}
+
+// pixels returns the pixels of a window. geotiff-go fetches and decodes whole
+// tiles in any case, so pixels reads the tiles that the window is in and keeps
+// them for other windows, unless they are more than a Source keeps.
+func (s *Source) pixels(ctx context.Context, g *grid, w window) (*zarr.NDArray, error) {
+	read := func(w window) (*zarr.NDArray, error) {
+		nd, err := g.img.Read(ctx, geotiff.Window{Col: w.c0, Row: w.r0, Width: w.c1 - w.c0, Height: w.r1 - w.r0}, &geotiff.ReadOptions{Bands: []int{g.band}})
+		if err != nil {
+			if ctx.Err() == nil {
+				s.grids.drop(g.name) // the file may be another one by now: open it again the next time
+			}
+			return nil, fmt.Errorf("projgrid: grid %s: %w", g.name, err)
+		}
+		return nd, nil
+	}
+	tw, th := g.img.TileSize()
+	t := window{w.grid, w.c0 / tw * tw, min((w.c1+tw-1)/tw*tw, g.img.Width()), w.r0 / th * th, min((w.r1+th-1)/th*th, g.img.Height())}
+	width, height := t.c1-t.c0, t.r1-t.r0
+	if t == w || width*height > keptBytes/max(1, g.img.BitsPerSample()/8) {
+		return read(w)
+	}
+	tiles, err := s.tiles.get(ctx, t, func() (*zarr.NDArray, error) { return read(t) })
+	if err != nil {
+		return nil, err
+	}
+	size := tiles.DataType.Size
+	data := make([]byte, 0, (w.r1-w.r0)*(w.c1-w.c0)*size)
+	for row := w.r0 - t.r0; row < w.r1-t.r0; row++ {
+		data = append(data, tiles.Data[(row*width+w.c0-t.c0)*size:(row*width+w.c1-t.c0)*size]...)
+	}
+	return &zarr.NDArray{Shape: []uint64{1, uint64(w.r1 - w.r0), uint64(w.c1 - w.c0)}, DataType: tiles.DataType, Data: data}, nil
 }
 
 // bandItem matches an item of a GDAL_METADATA tag with a value for one band,
