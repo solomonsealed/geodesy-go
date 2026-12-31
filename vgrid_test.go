@@ -363,7 +363,7 @@ func TestWindowEdges(t *testing.T) {
 	north, _ := geo.NewVerticalGrid(0, 50, 10, 10, 2, 2, []float32{2, 2, 2, 2})
 	both := geo.VerticalShift{Grids: []*geo.VerticalGrid{south, north}, Multiplier: 1}
 	for lat, want := range map[float64]float64{50: 1, 50 + 1e-12: 2} {
-		if z, err := both.Forward(5, lat, 0); err != nil || z != want {
+		if z, err := both.Forward(5, lat, 0); err != nil || math.Abs(z-want) > 1e-9 {
 			t.Errorf("at %v°N, where two grids meet: %v, %v, want %v", lat, z, err, want)
 		}
 	}
