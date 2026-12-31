@@ -279,6 +279,31 @@ func TestVerticalGridWindow(t *testing.T) {
 	}
 }
 
+// A grid of the world can end with its first column again, as NGA's file of
+// EGM96 does (WW15MGH.GRD, 1441 columns from 0° to 360°). It gives the heights
+// PROJ gives with each column once, however many turns away the longitude is.
+func TestRepeatedColumns(t *testing.T) {
+	global := gtxNorthUp(t, "testdata/vgrid_global.gtx", 0)
+	for _, west := range []int{-180, 0} {
+		for _, repeated := range []int{0, 1, 5} {
+			g := *global
+			g.lon0, g.width, g.values = float64(west), global.width+repeated, nil
+			for i := range g.width * g.height {
+				col := i%g.width + (west+180)/30
+				g.values = append(g.values, global.values[i/g.width*global.width+col%global.width])
+			}
+			for _, turn := range []float64{-720, -360, 0, 360} {
+				var cases []vgridCase
+				for _, c := range globalCases {
+					c.lon += turn
+					cases = append(cases, c)
+				}
+				checkShift(t, fmt.Sprintf("%d columns from %d°", g.width, west), g.mustRead(t, nil), cases)
+			}
+		}
+	}
+}
+
 func checkBounds(t *testing.T, g *geo.VerticalGrid, west, south, east, north float64) {
 	t.Helper()
 	w, s, e, n := g.Bounds()

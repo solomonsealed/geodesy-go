@@ -224,7 +224,9 @@ func (g *VerticalGrid) Bounds() (west, south, east, north float64) {
 // interpolated bilinearly between the four nodes around it as PROJ's
 // vgridshift interpolates (read_vgrid_value): of those with data, weighted
 // by their share. It wraps ErrOutsideDomain outside the grid, or where
-// none of the four has data.
+// none of the four has data. In a grid of the whole world, longitudes whole
+// turns apart have the same value, also if its last column repeats its first,
+// where PROJ can be a column off.
 func (g *VerticalGrid) Value(lon, lat float64) (float64, error) {
 	return g.value(lon*degToRad, lat*degToRad, 1)
 }
@@ -235,11 +237,17 @@ func (g *VerticalGrid) value(lam, phi, multiplier float64) (float64, error) {
 	if math.IsNaN(lam) || math.IsNaN(phi) || !g.contains(lam, phi) {
 		return 0, fmt.Errorf("%w: (%v, %v) is outside the vertical grid", ErrOutsideDomain, lam*radToDeg, phi*radToDeg)
 	}
-	w := float64(g.width)
 	x := (lam - g.west) * (1 / g.resX)
 	switch {
 	case (lam < g.west || lam > g.east) && g.fullWorld():
-		x = math.Mod(math.Mod(x+w, w)+w, w)
+		// A full turn is as many columns as the grid has, or fewer if its
+		// last ones repeat its first. Half a column allows for a rounded
+		// spacing.
+		turn := float64(g.width)
+		if n := 2 * math.Pi / g.resX; turn-n > 0.5 {
+			turn = n
+		}
+		x = math.Mod(math.Mod(x+turn, turn)+turn, turn)
 	case lam < g.west:
 		x = (lam + 2*math.Pi - g.west) * (1 / g.resX)
 	case lam > g.east:
