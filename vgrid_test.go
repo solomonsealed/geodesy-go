@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	geo "github.com/solomonsealed/geodesy-go"
@@ -382,10 +383,15 @@ func TestNewVerticalGrid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := geo.NewVerticalGrid(11, 51, -1, -1, 2, 2, []float32{4, 3, 2, 1})
+	values := []float32{4, 3, 2, 1}
+	b, err := geo.NewVerticalGrid(11, 51, -1, -1, 2, 2, values)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !slices.Equal(values, []float32{4, 3, 2, 1}) {
+		t.Errorf("NewVerticalGrid changed its values to %v", values)
+	}
+	clear(values) // the grid has its own
 	for _, p := range [][2]float64{{10.25, 50.75}, {10, 50}, {11, 51}, {10.5, 50.1}} {
 		va, errA := a.Value(p[0], p[1])
 		vb, errB := b.Value(p[0], p[1])
@@ -409,6 +415,9 @@ func TestNewVerticalGrid(t *testing.T) {
 	}
 	if _, err := geo.ReadGTX(bytes.NewReader(make([]byte, 39))); err == nil {
 		t.Error("short GTX header accepted")
+	}
+	if _, err := geo.ReadGTX(bytes.NewReader(gtx(0, 0, math.Inf(1), 1, 1, 1, []float32{1}))); err == nil {
+		t.Error("infinite GTX spacing accepted")
 	}
 }
 

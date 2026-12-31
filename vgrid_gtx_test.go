@@ -31,11 +31,11 @@ func gtx(lat0, lon0, dlat, dlon float64, rows, cols int32, values []float32) []b
 // []float32 from the header, and binary.Read the same again, before it read
 // a value: a 40-byte file claiming 8192 × 8192 nodes allocated 512 MiB.
 // The claim here is 4096 × 4096, so that the test costs 128 MiB, not 512,
-// if the defect returns. The bound allows 4 bytes a byte held, for room
-// that doubles as values arrive, and 256 KiB for the 64 KiB piece read at
-// a time.
+// if the defect returns. The bound allows 16/3 bytes a byte held, for room
+// that grows fourfold as values arrive, and 256 KiB for the 64 KiB piece read
+// at a time. That room has just grown after 65,536 and 1,048,576 values.
 func TestReadGTXTruncated(t *testing.T) {
-	for _, held := range []int{0, 1, 100_000} {
+	for _, held := range []int{0, 1, 65_536, 100_000, 1_048_577} {
 		file := gtx(0, 0, 1e-3, 1e-3, 4096, 4096, make([]float32, held))
 		var before, after runtime.MemStats
 		runtime.GC()
@@ -45,9 +45,26 @@ func TestReadGTXTruncated(t *testing.T) {
 		if !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Errorf("%d values of 4096 × 4096: err = %v, want io.ErrUnexpectedEOF", held, err)
 		}
-		if n, limit := after.TotalAlloc-before.TotalAlloc, uint64(4*len(file)+256<<10); n > limit {
+		if n, limit := after.TotalAlloc-before.TotalAlloc, uint64(16*len(file)/3+256<<10); n > limit {
 			t.Errorf("%d bytes of GTX claiming 4096 × 4096 nodes: allocated %d bytes, want at most %d", len(file), n, limit)
 		}
+	}
+}
+
+// Reading a whole grid allocates little more than the grid: here one of 4.2 MB,
+// the size of EGM96 at 15 arc-minutes.
+func TestReadGTXAllocated(t *testing.T) {
+	const rows, cols = 721, 1440
+	file := gtx(-90, -180, 0.25, 0.25, rows, cols, make([]float32, rows*cols))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := geo.ReadGTX(bytes.NewReader(file))
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, size := after.TotalAlloc-before.TotalAlloc, uint64(4*rows*cols); n > size*3/2 {
+		t.Errorf("allocated %d bytes for a grid of %d, want at most 1.5 times as much", n, size)
 	}
 }
 

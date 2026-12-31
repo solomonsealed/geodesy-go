@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 )
 
 // A VerticalGrid is a grid of vertical offsets in metres, such as a geoid
@@ -30,31 +31,34 @@ type VerticalGrid struct {
 // rows from the north, as GeoTIFF stores them. NaN marks nodes without
 // data.
 func NewVerticalGrid(lon0, lat0, dlon, dlat float64, width, height int, values []float32) (*VerticalGrid, error) {
+	return newVerticalGrid(lon0, lat0, dlon, dlat, width, height, slices.Clone(values))
+}
+
+// newVerticalGrid is NewVerticalGrid for values that the grid can keep. It puts
+// them in the order of its rows and columns.
+func newVerticalGrid(lon0, lat0, dlon, dlat float64, width, height int, values []float32) (*VerticalGrid, error) {
 	switch {
 	case width <= 0 || height <= 0 || len(values) != width*height:
 		return nil, fmt.Errorf("geodesy: %d values for a %d × %d vertical grid", len(values), width, height)
 	case dlon == 0 || dlat == 0 || math.IsNaN(dlon+dlat+lon0+lat0) || math.IsInf(dlon+dlat+lon0+lat0, 0):
 		return nil, fmt.Errorf("geodesy: invalid vertical grid spacing %v, %v from (%v, %v)", dlon, dlat, lon0, lat0)
 	}
-	g := &VerticalGrid{width: width, height: height, values: make([]float32, len(values))}
-	for j := range height {
-		for i := range width {
-			c, r := i, j
-			if dlon < 0 {
-				c = width - 1 - i
-			}
-			if dlat < 0 {
-				r = height - 1 - j
-			}
-			g.values[r*width+c] = values[j*width+i]
-		}
-	}
 	if dlon < 0 {
 		lon0, dlon = lon0+dlon*float64(width-1), -dlon
+		for row := range slices.Chunk(values, width) {
+			slices.Reverse(row)
+		}
 	}
 	if dlat < 0 {
 		lat0, dlat = lat0+dlat*float64(height-1), -dlat
+		for j := range height / 2 {
+			a, b := values[j*width:(j+1)*width], values[(height-1-j)*width:(height-j)*width]
+			for i := range a {
+				a[i], b[i] = b[i], a[i]
+			}
+		}
 	}
+	g := &VerticalGrid{width: width, height: height, values: values}
 	g.west, g.south = lon0*degToRad, lat0*degToRad
 	g.east, g.north = (lon0+dlon*float64(width-1))*degToRad, (lat0+dlat*float64(height-1))*degToRad
 	g.resX, g.resY = dlon*degToRad, dlat*degToRad
@@ -92,19 +96,24 @@ func ReadGTX(r io.Reader) (*VerticalGrid, error) {
 	if h.Lon0 >= 180 {
 		h.Lon0 -= 360
 	}
-	// The header's size is only a claim: values doubles as they arrive,
-	// up to it.
+	// The header's size is only a claim. The room for the values grows fourfold as
+	// they arrive, in steps that end at the claim: reading a grid then takes a
+	// quarter more memory than the grid.
 	n := int(h.Rows) * int(h.Cols)
+	room := n
+	for room > gtxPiece {
+		room = (room + 3) / 4
+	}
 	piece := make([]byte, 4*min(n, gtxPiece))
 	largest := 0.0
-	values := make([]float32, 0, min(n, gtxPiece))
+	values := make([]float32, 0, room)
 	for len(values) < n {
 		if len(values) == cap(values) {
-			grown := make([]float32, len(values), min(n, 2*cap(values)))
+			grown := make([]float32, len(values), min(n, 4*cap(values)))
 			copy(grown, values)
 			values = grown
 		}
-		b := piece[:4*min(n-len(values), gtxPiece)]
+		b := piece[:4*min(cap(values)-len(values), gtxPiece)]
 		if k, err := io.ReadFull(r, b); err != nil {
 			if err == io.EOF {
 				err = io.ErrUnexpectedEOF
@@ -121,7 +130,7 @@ func ReadGTX(r io.Reader) (*VerticalGrid, error) {
 			values = append(values, v)
 		}
 	}
-	g, err := NewVerticalGrid(h.Lon0, h.Lat0, h.DLon, h.DLat, int(h.Cols), int(h.Rows), values)
+	g, err := newVerticalGrid(h.Lon0, h.Lat0, h.DLon, h.DLat, int(h.Cols), int(h.Rows), values)
 	if err != nil {
 		return nil, err
 	}
