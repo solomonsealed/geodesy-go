@@ -341,3 +341,70 @@ func TestGridMap(t *testing.T) {
 		t.Errorf("a cancelled read: %v", err)
 	}
 }
+
+// Synthetic VERTCON-style grid from #57. Reference heights supplied there:
+// PROJ 9.7.1, cct -d 9 +proj=vgridshift +grids=./test.gtx +multiplier=0.001
+// with longitude, latitude, 0, 0 as input and the buffer below as test.gtx.
+func TestGTXScaledNodes(t *testing.T) {
+	grid, err := geo.ReadGTX(bytes.NewReader(gtx(40, -112, .05, .05, 3, 3, []float32{900, 950, 1010, 980, 1020, 1100, 1050, 1200, 1700})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shift := geo.VerticalShift{Grids: []*geo.VerticalGrid{grid}, Multiplier: .001}
+	for _, pt := range []struct{ lon, lat, height float64 }{
+		{-111.99, 40.01, .9256}, {-111.96, 40.02, .9688}, {-111.94, 40.04, 1.0212}, {-111.92, 40.08, 1.3272},
+	} {
+		got, err := shift.Forward(pt.lon, pt.lat, 0)
+		if err != nil || math.IsNaN(got) || math.Abs(got-pt.height) > 1e-9 {
+			t.Errorf("(%g, %g): got %g, %v, want %g", pt.lon, pt.lat, got, err, pt.height)
+		}
+	}
+	// Without the multiplier, 1010 and more are missing data (+multiplier=1).
+	if got, err := grid.Value(-111.99, 40.01); err != nil || math.Abs(got-921.666666667) > 1e-9 {
+		t.Errorf("unscaled lookup beside missing data: got %.9f, %v, want 921.666666667", got, err)
+	}
+	if _, err := grid.Value(-111.92, 40.08); !errors.Is(err, geo.ErrOutsideDomain) {
+		t.Errorf("unscaled lookup: got %v, want ErrOutsideDomain", err)
+	}
+	shift.Multiplier = -1
+	if _, err := shift.Forward(-111.92, 40.08, 0); !errors.Is(err, geo.ErrOutsideDomain) {
+		t.Errorf("negative multiplier: got %v, want ErrOutsideDomain", err)
+	}
+}
+
+// The nodes of VERTCON's vertcone.gtx around Eastport, Maine, in millimetres.
+// The grid has no data from 66.95°W eastwards and says so with 9999, which
+// PROJ 9.7.1 takes for 9.999 m. PROJ's GeoTIFF of the same grid has nodata
+// there, and gives the heights ReadGTX's grid gives:
+//
+//	echo "-66.985 44.906 0 0" | cct -d 9 +proj=vgridshift +grids=vertcone.gtx +multiplier=0.001
+//	#  -66.985000000   44.906000000    2.868490868        0.0000
+//	echo "-66.985 44.906 0 0" | PROJ_NETWORK=ON cct -d 9 +proj=vgridshift +grids=us_noaa_vertcone.tif +multiplier=1
+//	#  -66.985000000   44.906000000   -0.187441612        0.0000
+func TestGTXNodesWithoutData(t *testing.T) {
+	grid, err := geo.ReadGTX(bytes.NewReader(gtx(44.85, -67.05, .05, .05, 3, 4, []float32{
+		-183.38650512695312, -170.5352020263672, 9999, 9999, // 44.85°N, from 67.05°W
+		-190.53939819335938, -187.1282958984375, 9999, 9999,
+		-191.46319580078125, -189.7393035888672, 9999, 9999,
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shift := geo.VerticalShift{Grids: []*geo.VerticalGrid{grid}, Multiplier: .001}
+	for _, pt := range []struct {
+		name             string
+		lon, lat, height float64
+	}{
+		{"west of Eastport", -67.01, 44.92, -.188719941},
+		{"Eastport", -66.985, 44.906, -.187441612},
+		{"Lubec", -66.984, 44.861, -.174185685},
+	} {
+		// The GeoTIFF holds metres as float32, a few nm from the millimetres here.
+		if got, err := shift.Forward(pt.lon, pt.lat, 0); err != nil || math.Abs(got-pt.height) > 1e-8 {
+			t.Errorf("%s: got %.9f, %v, want %.9f", pt.name, got, err, pt.height)
+		}
+	}
+	if got, err := shift.Forward(-66.92, 44.9, 0); !errors.Is(err, geo.ErrOutsideDomain) {
+		t.Errorf("between nodes without data: got %.9f, %v, want ErrOutsideDomain", got, err)
+	}
+}

@@ -1,3 +1,18 @@
+# Unreleased
+
+## Fixes
+
+- `ReadGTX` reads grids in millimetres, such as NOAA's VERTCON grids
+  (`vertconw.gtx`, `vertconc.gtx` and `vertcone.gtx`), for a `VerticalShift`
+  with a `Multiplier` of 0.001
+  ([#57](https://github.com/solomonsealed/geodesy-go/issues/57)). It used to
+  take values beyond ±1000 for missing data before the `Multiplier` applied.
+  Where the shift is more than 1 m, which is a third of the western US, points
+  failed with `ErrOutsideDomain`, or got a height up to 0.27 m off without an
+  error. The limit is now 1000 m after the `Multiplier`, as in PROJ. A node of
+  9999 is missing data with any `Multiplier`, as before and unlike PROJ, which
+  is 3 m off in Eastport, Maine, because of it. Grids in metres read as before.
+
 # v0.1.2
 
 The changes to `projgrid` are released as `projgrid/v0.1.1`.
