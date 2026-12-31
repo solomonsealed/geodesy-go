@@ -1,6 +1,9 @@
 package geodesy
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // A Transformer transforms coordinates from one CRS to another with the
 // datum shift between their datums, as PROJ's proj_create_crs_to_crs (or
@@ -146,7 +149,8 @@ func (t *Transformer) Operations() []string {
 
 // Transform transforms a point from the source CRS's coordinates x, y and
 // ellipsoidal height z (metres), observed at epoch (a decimal year, as
-// 2020.0), to the target CRS's.
+// 2020.0), to the target CRS's. If there is a datum shift between them, an
+// infinite value and a latitude beyond a pole wrap ErrOutsideDomain.
 func (t *Transformer) Transform(x, y, z, epoch float64) (float64, float64, float64, error) {
 	return t.apply(t.from, t.to, x, y, z, epoch, false)
 }
@@ -172,6 +176,14 @@ func (t *Transformer) apply(from, to *CRS, x, y, z, epoch float64, inverse bool)
 	lon, lat, err := from.Inverse(x, y)
 	if err != nil {
 		return 0, 0, 0, err
+	}
+	// A geographic CRS returns any coordinates as they are, and +proj=eqc has
+	// latitudes beyond its poles. The formulas below take those for other places.
+	switch {
+	case math.Abs(lat)*degToRad-halfPi > 1e-12 || math.IsInf(lon, 0):
+		return 0, 0, 0, &domainError{x, y, "(%v, %v)"}
+	case math.IsInf(z, 0) || math.IsInf(epoch, 0):
+		return 0, 0, 0, &domainError{x, y, "(%v, %v) at an infinite height or epoch"}
 	}
 	gx, gy, gz := from.Geocentric(lon, lat, z)
 	for i := range t.steps {

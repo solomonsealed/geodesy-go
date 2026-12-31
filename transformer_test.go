@@ -161,6 +161,81 @@ func TestTransformerProjected(t *testing.T) {
 	}
 }
 
+// A datum shift refuses what is no place, as PROJ 9.7.1 does for all but the
+// infinite epoch, which it takes for none:
+//
+//	echo "95 -120 0 2020" | cs2cs EPSG:6319 EPSG:9989 # cart: Invalid latitude
+//
+// NaN gives NaN, as in PROJ. A longitude may go around more than once, where
+// PROJ stops at 573°.
+func TestTransformerOutsideDomain(t *testing.T) {
+	inf := math.Inf(1)
+	utm, err := geo.ParseProjString("+proj=utm +zone=10 +ellps=GRS80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	utm.Datum = frames["9989"][0]
+	for name, to := range map[string]*geo.CRS{"longitude and latitude": frame(t, "9989"), "UTM": utm} {
+		forward, err := geo.NewTransformer(frame(t, "6319"), to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inverse, err := geo.NewTransformer(to, frame(t, "6319"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for way, f := range map[string]func(x, y, z, epoch float64) (float64, float64, float64, error){"Transform": forward.Transform, "Inverse": inverse.Inverse} {
+			for _, p := range [][4]float64{
+				{inf, 40, 0, 2020}, {-inf, 40, 0, 2020}, {-120, inf, 0, 2020}, {-120, -inf, 0, 2020}, {inf, inf, inf, inf}, {-120, 40, inf, 2020}, {-120, 40, -inf, 2020}, {-120, 40, 0, inf},
+				{-120, 95, 0, 2020}, {-120, -95, 0, 2020}, {-120, 90.0000001, 0, 2020},
+			} {
+				if x, y, z, err := f(p[0], p[1], p[2], p[3]); !errors.Is(err, geo.ErrOutsideDomain) {
+					t.Errorf("%s to %s: %v gives %v, %v, %v, %v, want ErrOutsideDomain", way, name, p, x, y, z, err)
+				}
+			}
+			x, y, z, err := f(-120, 40, 0, 2020)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x2, y2, z2, err := f(600, 40, 0, 2020)
+			if err != nil || math.Abs(x-x2) > 1e-9*math.Abs(x) || math.Abs(y-y2) > 1e-9*math.Abs(y) || math.Abs(z-z2) > 1e-6 {
+				t.Errorf("%s to %s: 600° gives %v, %v, %v, %v, want %v, %v, %v as -120°", way, name, x2, y2, z2, err, x, y, z)
+			}
+			if _, _, _, err := f(-120, 90, 0, 2020); err != nil {
+				t.Errorf("%s to %s: the pole: %v", way, name, err)
+			}
+		}
+	}
+	toITRF, err := geo.NewTransformer(frame(t, "6319"), frame(t, "9989"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Plate Carrée goes on beyond a pole, which is at 10,018,754 m.
+	eqc, err := geo.ParseProjString("+proj=eqc +ellps=GRS80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eqc.Datum = frames["6319"][0]
+	fromEqc, err := geo.NewTransformer(eqc, frame(t, "9989"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x, y, z, err := fromEqc.Transform(1e6, 1.1e7, 0, 2020); !errors.Is(err, geo.ErrOutsideDomain) {
+		t.Errorf("+proj=eqc beyond the pole gives %v, %v, %v, %v, want ErrOutsideDomain", x, y, z, err)
+	}
+	if x, y, z, err := toITRF.Transform(-120, 40, math.NaN(), 2020); err != nil || !math.IsNaN(x) || !math.IsNaN(y) || !math.IsNaN(z) {
+		t.Errorf("a missing height gives %v, %v, %v, %v, want NaN", x, y, z, err)
+	}
+	// Without a shift, and through a null one, PROJ leaves a latitude as it is.
+	null, err := geo.NewTransformer(frame(t, "9989"), frame(t, "10605"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x, y, z, err := null.Transform(-120, 95, 0, 2020); err != nil || x != -120 || y != 95 || z != 0 {
+		t.Errorf("null shift: %v, %v, %v, %v, want the point as it is", x, y, z, err)
+	}
+}
+
 func TestTransformerRefused(t *testing.T) {
 	nad83, _ := geo.CRSFromCode("EPSG:26910")
 	utm, _ := geo.CRSFromCode("EPSG:32610")
