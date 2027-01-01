@@ -15,6 +15,7 @@ import (
 	geodesy "github.com/solomonsealed/geodesy-go"
 	geotiff "github.com/solomonsealed/geotiff-go"
 	"github.com/solomonsealed/geotiff-go/cog"
+	"github.com/solomonsealed/geotiff-go/geokeys"
 	zarr "github.com/solomonsealed/zarr-go"
 )
 
@@ -376,6 +377,70 @@ func TestVerticalGridValues(t *testing.T) {
 		}
 		if err != nil || tc.err != nil {
 			continue
+		}
+		if v, err := g.Value(12.25, 47.25); err != nil || math.Abs(v-tc.want) > 1e-9 {
+			t.Errorf("%s: %v, %v at 12.25°E, 47.25°N, PROJ %v", tc.name, v, err, tc.want)
+		}
+	}
+}
+
+// PROJ reads the scale and the offset of a band in its metadata only. For one
+// band with a vertical CRS, GDAL and geotiff-go read them in the Z values of
+// the location tags instead: tags.tif has them there, and both.tif has 1 and 0
+// there and its scale and offset in the metadata. The values are what PROJ
+// 9.7.1 gives at 12.25°E, 47.25°N, with the command above.
+func TestVerticalGridLocationTags(t *testing.T) {
+	scale, offset := 0.001, 5.0
+	dir := t.TempDir()
+	src := New(zarr.NewLocalStoreReadOnly(dir))
+	for _, tc := range []struct {
+		name string
+		crs  uint16 // the vertical one: geotiff-go writes the tags for 5773, EGM96 height, as GDAL does, and not for 5000, which is none
+		want float64
+	}{
+		{"tags.tif", 5773, 2250},
+		{"both.tif", 5000, 7.25},
+	} {
+		path := filepath.Join(dir, tc.name)
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := &geokeys.Directory{Version: 1, Revision: 1, Minor: 1, Keys: []geokeys.Key{
+			{ID: geokeys.GTModelType, Short: []uint16{geokeys.ModelGeographic}},
+			{ID: geokeys.GeodeticCRS, Short: []uint16{4326}},
+			{ID: geokeys.VerticalCRS, Short: []uint16{tc.crs}},
+		}}
+		spec := cog.Spec{Width: 8, Height: 6, Bands: 1, DataType: "int32", GeoKeys: keys, GeoTIFFVersion: "1.1", Transform: [6]float64{9.5, 1, 0, 50.5, 0, -1},
+			PixelIsPoint: true, BandInfo: []cog.BandInfo{{Scale: &scale, Offset: &offset}}, Overviews: cog.Overviews{Mode: cog.OverviewsNone}}
+		if err := cog.Write(context.Background(), cog.NewFileOutput(f), spec, bands{"int32", 1, func(_, col, _ int) float64 { return 1000 * float64(col) }}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if tc.name == "both.tif" { // the Z value of ModelPixelScale, from 0 to 1
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doubles := func(v ...float64) []byte {
+				var b []byte
+				for _, v := range v {
+					b = binary.LittleEndian.AppendUint64(b, math.Float64bits(v))
+				}
+				return b
+			}
+			if n := bytes.Count(b, doubles(1, 1, 0)); n != 1 {
+				t.Fatalf("%d places that could be ModelPixelScale", n)
+			}
+			if err := os.WriteFile(path, bytes.Replace(b, doubles(1, 1, 0), doubles(1, 1, 1), 1), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g, err := src.VerticalGrid(context.Background(), tc.name, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if v, err := g.Value(12.25, 47.25); err != nil || math.Abs(v-tc.want) > 1e-9 {
 			t.Errorf("%s: %v, %v at 12.25°E, 47.25°N, PROJ %v", tc.name, v, err, tc.want)
