@@ -16,6 +16,8 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	geodesy "github.com/solomonsealed/geodesy-go"
@@ -71,6 +73,7 @@ type grid struct {
 	name                   string
 	img                    *geotiff.Image
 	band                   int
+	scale, offset          float64 // a height is a pixel times scale, plus offset
 	lon0, lat0, dlon, dlat float64 // the node of the first column and row, and the spacing
 }
 
@@ -98,10 +101,11 @@ func Open(dir string) (*Source, error) {
 // its CRS first.
 //
 // The values are those PROJ's vgridshift reads: a pixel times the scale of
-// its band, plus the band's offset, whatever the unit. They come from the
-// first band or, if bands have descriptions, from the last one described as
-// geoid_undulation, vertical_offset, hydroid_height or
-// ellipsoidal_height_offset.
+// its band, plus the band's offset, whatever the unit. Both come from the
+// file's metadata, and not from its location tags, where GDAL reads them for
+// one band with a vertical CRS. The pixels are those of the first band or, if
+// bands have descriptions, of the last one described as geoid_undulation,
+// vertical_offset, hydroid_height or ellipsoidal_height_offset.
 //
 // The grid must be a north-up grid of longitude and latitude. If its GeoKeys
 // say otherwise, or geotiff-go does not accept them, the error wraps
@@ -153,6 +157,20 @@ func (s *Source) open(ctx context.Context, name string) (*grid, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: no band of grid %s is described as heights, such as geoid_undulation", geodesy.ErrUnsupported, name)
 	}
+	// Not img.Scale and img.Offset: for one band with a vertical CRS they read
+	// the location tags, as GDAL does, and PROJ does not.
+	scale, offset := 1.0, 0.0
+	for role, v := range map[string]*float64{"scale": &scale, "offset": &offset} {
+		for _, item := range img.MetadataItems() {
+			if item.Sample != band || !strings.EqualFold(item.Role, role) {
+				continue
+			}
+			if *v, err = strconv.ParseFloat(strings.TrimSpace(item.Value), 64); err != nil {
+				return nil, fmt.Errorf("%w: the %s of grid %s is %q", geodesy.ErrUnsupported, role, name, item.Value)
+			}
+			break
+		}
+	}
 	// PROJ reads a point from the innermost of a file's grids around it.
 	for _, other := range f.Images()[1:] {
 		if _, ok := other.Transform(); ok {
@@ -178,7 +196,7 @@ func (s *Source) open(ctx context.Context, name string) (*grid, error) {
 	if crs.Raster != geokeys.RasterPixelIsPoint && crs.Raster != geokeys.RasterPixelIsArea {
 		lon0, lat0 = gt[0], gt[3]
 	}
-	return &grid{name, img, band, lon0, lat0, dlon, dlat}, nil
+	return &grid{name, img, band, scale, offset, lon0, lat0, dlon, dlat}, nil
 }
 
 // read reads a window of a grid.
@@ -197,11 +215,6 @@ func (s *Source) read(ctx context.Context, g *grid, w window) (*geodesy.Vertical
 		}
 		pixel = func(i int) float64 { return all[i] }
 	}
-	scale, ok := g.img.Scale(g.band)
-	if !ok {
-		scale = 1
-	}
-	offset, _ := g.img.Offset(g.band) // 0 if it has none
 	// PROJ compares nodata as a float32, with the pixel and then with the
 	// value, so a pixel whose value is the nodata value has no data either.
 	nodata, hasNodata := g.img.NoData()
@@ -210,7 +223,7 @@ func (s *Source) read(ctx context.Context, g *grid, w window) (*geodesy.Vertical
 		p := pixel(i)
 		v := float32(p)
 		if !hasNodata || v != float32(nodata) {
-			v = float32(p*scale + offset)
+			v = float32(p*g.scale + g.offset)
 		}
 		if hasNodata && v == float32(nodata) {
 			v = float32(math.NaN())
