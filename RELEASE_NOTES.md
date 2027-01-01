@@ -1,17 +1,98 @@
-# Unreleased
+# v0.1.3
+
+The changes to `projgrid` are released as `projgrid/v0.1.2`.
+
+## Before you upgrade
+
+- **`frame.SourceBox` can return an `East` below `West`**, for a box across
+  the antimeridian. `VerticalGridOptions` takes it so. `Transformer.Reach` can
+  return infinite limits
+  ([#48](https://github.com/solomonsealed/geodesy-go/issues/48)).
+- **Infinite coordinates fail** with `ErrOutsideDomain`. PROJ gives them to a
+  point that it could not transform. This holds for `Inverse` of a projected
+  CRS and for `TransformCoords` from one
+  ([#53](https://github.com/solomonsealed/geodesy-go/issues/53)), for vertical
+  grids ([#70](https://github.com/solomonsealed/geodesy-go/issues/70)) and for
+  datum shifts, which also refuse a latitude beyond a pole
+  ([#72](https://github.com/solomonsealed/geodesy-go/issues/72)). They
+  returned a pole, NaN or another place.
 
 ## Fixes
 
-- `ReadGTX` reads grids in millimetres, such as NOAA's VERTCON grids
-  (`vertconw.gtx`, `vertconc.gtx` and `vertcone.gtx`), for a `VerticalShift`
-  with a `Multiplier` of 0.001
-  ([#57](https://github.com/solomonsealed/geodesy-go/issues/57)). It used to
-  take values beyond ±1000 for missing data before the `Multiplier` applied.
-  Where the shift is more than 1 m, which is a third of the western US, points
-  failed with `ErrOutsideDomain`, or got a height up to 0.27 m off without an
-  error. The limit is now 1000 m after the `Multiplier`, as in PROJ. A node of
-  9999 is missing data with any `Multiplier`, as before and unlike PROJ, which
-  is 3 m off in Eastport, Maine, because of it. Grids in metres read as before.
+- `ReadGTX` reads grids in millimetres, such as NOAA's VERTCON grids, with a
+  `Multiplier` of 0.001
+  ([#57](https://github.com/solomonsealed/geodesy-go/issues/57), by
+  Aditya27-02). It took values beyond ±1000 for missing data. Where the shift
+  is more than 1 m, which is a third of the western US, points failed, or got
+  a height up to 0.27 m off.
+- A world grid whose last column repeats its first, such as NGA's file of
+  EGM96, gives the right height for longitudes outside its own range. It was
+  up to 6.8 m off
+  ([#49](https://github.com/solomonsealed/geodesy-go/issues/49)).
+- `frame.SourceBox` and `Transformer.Reach` hold a box that has a pole in it,
+  lies beside one or crosses the antimeridian. They left out most points
+  around a pole, and a strip beside 180°
+  ([#48](https://github.com/solomonsealed/geodesy-go/issues/48)).
+- A grid read in a window has a value at every point of the window's area.
+  Rounding left out some edges, such as the South Pole in many windows of
+  EGM2008 ([#56](https://github.com/solomonsealed/geodesy-go/issues/56)).
+- `Inverse` brings a pole back from its own coordinates in `+proj=laea`,
+  `+proj=stere`, `+proj=sterea` and `+proj=cea`. About one definition in five
+  failed ([#55](https://github.com/solomonsealed/geodesy-go/issues/55)).
+
+## Faster
+
+- `TransformCoords` between two CRSs without an authority code, such as two
+  PROJ strings, is 8 to 15 times as fast and allocates nothing
+  ([#50](https://github.com/solomonsealed/geodesy-go/issues/50)).
+- `ReadGTX` takes half the time, and 199 MB of memory instead of 567 MB for a
+  grid of 149 MB
+  ([#54](https://github.com/solomonsealed/geodesy-go/issues/54)).
+- A point outside the domain costs one allocation instead of 3 or 4. `Inverse`
+  takes less than half the time for a geostationary full-disk image, where a
+  fifth of the pixels are in space
+  ([#52](https://github.com/solomonsealed/geodesy-go/issues/52)).
+
+It requires Go 1.26 or later and no other module.
+
+## projgrid
+
+`projgrid` requires [geotiff-go
+v0.1.4](https://github.com/solomonsealed/geotiff-go/releases/tag/v0.1.4),
+which limits the memory
+([GHSA-fmgm-vg47-4v2p](https://github.com/solomonsealed/geotiff-go/security/advisories/GHSA-fmgm-vg47-4v2p))
+and the time
+([GHSA-fr4c-82rx-f6xr](https://github.com/solomonsealed/geotiff-go/security/advisories/GHSA-fr4c-82rx-f6xr))
+that a small crafted file can take. Update if you open grid files that you do
+not trust.
+
+A `Source` opens the file of a grid once
+([#51](https://github.com/solomonsealed/geodesy-go/issues/51)). Make a new
+`Source` to read a grid that was replaced. In a Cloudflare Worker, make one
+for each request.
+
+- A `Source` keeps the tiles it read last, up to 16 MB, and callers who want
+  the same at the same time share one read. 100 windows in one tile took 200
+  requests and now take 2
+  ([#51](https://github.com/solomonsealed/geodesy-go/issues/51)).
+- Reading a large grid takes two thirds of the memory and time. For the whole
+  of EGM2008, a grid of 149 MB, it allocates 531 MB instead of 830 MB
+  ([#59](https://github.com/solomonsealed/geodesy-go/issues/59)).
+- A point on the edge of a grid, or of a window, has a value
+  ([#56](https://github.com/solomonsealed/geodesy-go/issues/56)). Rounding
+  left some out.
+- A scale or offset in the metadata of a grid that is not a number is refused
+  with `ErrUnsupported`
+  ([#76](https://github.com/solomonsealed/geodesy-go/pull/76)).
+
+## Release verification
+
+The commands are below, under v0.1.0. `projgrid`'s live tests matched PROJ
+9.7.1's `cct` and `cs2cs` to 5e-10 m on the g2018u0, EGM2008 and HT2 grids and
+5.3e-8 m on the survey. `TestCRSCodes` matched pyproj 3.8.0 (PROJ 9.8.1, numpy
+2.5.4, Python 3.14.7) on every built-in code. Of the 396 GeoTIFFs on PROJ's
+CDN, `projgrid` reads the same 209 as projgrid/v0.1.1, with the same heights
+around the centre of each.
 
 # v0.1.2
 
